@@ -545,6 +545,17 @@ async def override_assignment(rid: str, key: str, payload: OverrideIn, request: 
         raise HTTPException(status_code=404, detail="No pending period with this key in the run")
     t = await db.users.find_one({"_id": _oid(payload.substitute_teacher_user_id), "tenant_id": tid, "role": {"$in": ["teacher", "class_teacher"]}})
     if not t: raise HTTPException(status_code=400, detail="substitute must be a teacher in this school")
+    st = payload.substitute_teacher_user_id
+    row = next((x for x in run["assignments"] + run["uncovered"] if x["key"] == key), None)
+    period = row["period_no"]
+    pub = await published_slots(db, tid, run["academic_year_id"], _weekday_of(run["date"]))
+    other_sub = await db.substitutions.find_one({"tenant_id": tid, "date": run["date"], "status": {"$in": ACTIVE_SUB},
+                                                 "substitute_teacher_user_id": st, "period_no": period})
+    in_plan = any(a["substitute_teacher_user_id"] == st and a["period_no"] == period and a["key"] != key for a in run["assignments"])
+    absent = any(a["teacher_user_id"] == st and a["state"] in {"confirmed", "needs_confirmation"} for a in run["absences"])
+    if (t.get("status") != "active" or st == row["original_teacher_user_id"] or absent or other_sub or in_plan
+            or any(s.get("teacher_user_id") == st and s["period_no"] == period for s in pub)):
+        raise HTTPException(status_code=409, detail={"code": "substitute_unavailable", "message": "That teacher is not free at this period"})
     ov = dict(run.get("overrides", {})); ov[key] = {"teacher_user_id": payload.substitute_teacher_user_id, "by": user.get("id"),
                                                     "by_name": user.get("full_name"), "at": _now(), "note": payload.note}
     dec = {k: v for k, v in run.get("period_decisions", {}).items() if k != key}
@@ -625,6 +636,7 @@ async def daily_schedule(date: str, academic_year_id: str, section_id: str | Non
     run = await db.proxy_runs.find_one({"tenant_id": tid, "date": date})
     decisions = {u["key"]: u for u in (run or {}).get("uncovered", []) if run and run["status"] == "applied" and u.get("decision")}
     sub_by = {(s["section_id"], s["period_no"]): s for s in subs}
+    slot_by = {(s["section_id"], s["period_no"]): s for s in slots}
     bells = {str(b["_id"]): b for b in await db.bell_schedules.find({"tenant_id": tid, "academic_year_id": yid}).to_list(100)}
 
     def times(bid: str, p: int) -> dict:
@@ -634,11 +646,12 @@ async def daily_schedule(date: str, academic_year_id: str, section_id: str | Non
     def row(s: dict, kind: str) -> dict:
         sub = sub_by.get((s["section_id"], s["period_no"]))
         dec = decisions.get(f"{s['section_id']}:{s['period_no']}")
+        room = s.get("room_id") or (slot_by.get((s["section_id"], s["period_no"])) or {}).get("room_id")
         return {"kind": kind, "section_id": s["section_id"], "section_name": lk["sections"].get(s["section_id"]),
                 "period_no": s["period_no"], **times(s["bell_schedule_id"], s["period_no"]),
                 "subject_name": lk["subjects"].get(s.get("subject_id")) or s.get("label"),
                 "teacher_user_id": s.get("teacher_user_id"), "teacher_name": _uname(lk, s.get("teacher_user_id")),
-                "room": lk["rooms"].get(s.get("room_id")),
+                "room": lk["rooms"].get(room),
                 "substitute_user_id": sub["substitute_teacher_user_id"] if sub else None,
                 "substitute_name": _uname(lk, sub["substitute_teacher_user_id"]) if sub else None,
                 "substitution_id": str(sub["_id"]) if sub else None,

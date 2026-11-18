@@ -296,9 +296,24 @@ User-approved plan: A → B → C → D, test after each. Choices: public school
 - Backend pytest 269/269 (new: test_stabilization_a_timetable, _b_staff, _ab_edgecases, _cd_admissions, _cd_edgecases, _cd_iter19). Testing agent iterations 17, 18, 19.
 - Test tenants created on 2026-10-16 were deleted afterwards; umv-hajipur was untouched.
 
+## Implemented (2026-11-18) — Whole-School Timetable Generation + Daily Proxy Scheduling
+User choices: build order generator → versions/exports → daily runs → daily view/alerts; partial results shown with gaps, admin chooses (saved only as a labelled partial draft, never published); approval policy is per school, default approval required, auto-apply only when fully validated; unmarked attendance is flagged for admin confirmation (never auto-proxied); attendance unavailable → Needs review + safe retry; all three export formats.
+- Generator (`services/timetable_solver.py`, `api/v1/timetable_gen_routes.py`): OR-Tools CP-SAT, single worker, fixed seed, deterministic time budget → same input, same result (input sha256 fingerprint stored). Hard: one lesson per section cell, no teacher double-book (including other/locked sections), teacher unavailability + max/day, subject max/day, room-type capacity (labs). Soft: spread a subject across days. Demands = TeacherAssignment.weekly_periods. Modes: replace / fill (keep existing cells). Explained deficiencies + static diagnostics. Apply = draft only; partial needs `accept_partial`; stale runs (data changed) are rejected with 409 `stale_run`. Settings at `/school/timetable/generator/settings`.
+- Whole-school versions: `POST /school/timetable/school/validate|publish` (immutable `timetable_versions` snapshot, version_no unique, previous superseded; partial drafts block publish), `GET /versions`, `POST /versions/{id}/restore` (copies back to draft). Per tenant/year write lock for apply/restore/publish.
+- Exports: `GET /school/timetable/export?format=pdf|xlsx|csv&view=section|teacher&source=current|draft|<version_id>`; every file names the school, academic year, version and status.
+- Daily proxy runs (`api/v1/proxy_run_routes.py`): one `proxy_runs` doc per tenant/date (unique), retries update it in place with history. Uses the CURRENT PUBLISHED version. Leave + explicit absent records are confirmed; no record after the local cutoff → needs_confirmation; no attendance at all → `attendance_state=unavailable` → needs_review. Admin confirm absent/present with reason (who/when/why on the run + audit log `proxy.absence.confirm`), manual absence, override substitute (409 if busy), uncovered decisions (free period / merge / cancel), approve (creates approved Substitutions with idempotent `run_key`), reject, retry. Marking a teacher present after apply cancels that run's substitutions and alerts the people involved. Skips weekly off / non-working / holidays.
+- Scheduler: `.emergent/crons.yml` `proxy-daily-tick` every 15 min → `POST /api/v1/cron/proxy-tick` (bearer `WEBHOOK_CRON_SECRET`, dedupe on X-Webhook-Id, background work). Runs once per school per local date after max(auto_run_time, cutoff) when `auto_run_enabled`. School timezone is set on Proxy rules (stored on tenant).
+- Alerts/outbox: targeted in-app alerts (`alerts.user_id`, `dedupe_key`) for substitute, absent teacher, class teacher, approvers; `GET /school/my-alerts` + bell in the sidebar. `outbox_events` (dedupe per event) for a later SMS/WhatsApp/email module — NOT delivered.
+- Daily view: `GET /school/timetable/daily` (published version + approved proxies + period decisions; `mine=true` for teachers).
+- School audit log endpoint now supports `?action=` and returns `metadata`.
+- Frontend: `/school/timetable/generate`, `/versions`, `/daily-runs`, `/today`, Proxy rules (approval mode, auto-run, timezone), AlertsBell. Admin-only nav links are permission-gated.
+- Tests: `tests/test_whole_school_tt_proxy.py` (17) + `_edge.py` (9) + regression timetable suites green; testing agent iteration 20. Test tenants from 2026-11-18 deleted; umv-hajipur untouched.
+
 ## Backlog
 - P1: Prompt 8 Fees & Billing (will replace manual fee-received marking with real receipts).
 - P1: Platform audit-log `action` filter plus showing the `reason` (from earlier).
-- P2: Background auto-run for proxy detection; email/SMS sending of applicant links (Prompt 15).
+- P2: Communications module to deliver `outbox_events` by SMS/WhatsApp/email; email/SMS of applicant links (Prompt 15).
+- P2: Half-day bell schedules in the generator; teacher consecutive-period limits; drag-to-swap on the generated preview.
+- Note: new schools default to UTC until a timezone is set on Proxy rules.
 - Note: each school's public form is enabled by default. Disable it in Admissions → Online Form if it isn't wanted yet.
 

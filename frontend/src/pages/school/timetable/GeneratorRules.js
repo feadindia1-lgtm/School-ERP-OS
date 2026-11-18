@@ -12,13 +12,13 @@ const NONE = "__none";
 function SubjectRuleRow({ rule, lk, roomTypes, onChange, onRemove, idx }) {
   return (
     <div className="grid grid-cols-12 gap-2 items-end" data-testid={`subject-rule-${idx}`}>
-      <div className="col-span-5">
+      <div className="col-span-4">
         <Select value={rule.subject_id || ""} onValueChange={(v) => onChange({ subject_id: v })}>
           <SelectTrigger data-testid={`subject-rule-subject-${idx}`}><SelectValue placeholder="Subject" /></SelectTrigger>
           <SelectContent>{lk.subjects.map((s) => <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>)}</SelectContent>
         </Select>
       </div>
-      <Input className="col-span-2" type="number" min={1} placeholder="Max/day" value={rule.max_per_day || ""}
+      <Input className="col-span-3" type="number" min={1} placeholder="Max/day" value={rule.max_per_day || ""}
              onChange={(e) => onChange({ max_per_day: e.target.value ? Number(e.target.value) : null })} data-testid={`subject-rule-max-${idx}`} />
       <div className="col-span-4">
         <Select value={rule.room_type || NONE} onValueChange={(v) => onChange({ room_type: v === NONE ? null : v })}>

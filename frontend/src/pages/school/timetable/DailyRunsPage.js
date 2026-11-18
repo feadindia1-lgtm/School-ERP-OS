@@ -44,6 +44,9 @@ export default function DailyRunsPage() {
   const [busy, setBusy] = useState(false);
   const canManage = !!user?.permissions?.includes("proxy.manage");
   const canApprove = !!user?.permissions?.includes("proxy.approve");
+  const editable = canManage && run && ["needs_review", "awaiting_approval", "applied", "no_action"].includes(run.status);
+  const unavailableIds = new Set((run?.absences || []).filter((a) => a.state !== "dismissed").map((a) => a.teacher_user_id));
+  const freeTeachers = lk.teachers.filter((t) => t.status === "active" && !unavailableIds.has(t.id));
   const load = useCallback(async () => {
     try { const { data } = await api.get("/school/proxy/runs/by-date", { params: { date } }); setRun(data); } catch (e) { toast.error(formatApiError(e)); }
   }, [date]);
@@ -77,16 +80,17 @@ export default function DailyRunsPage() {
             </div>
             {canManage && <RunActions run={run} canApprove={canApprove} act={act} />}
           </div>
+          {run.status === "rejected" && <div className="text-xs text-[var(--accent-red)]" data-testid="daily-run-rejected-note">This plan was rejected — the published timetable stays as is. Use Retry to build a fresh plan.</div>}
           {run.skip_reason && <div className="text-sm" data-testid="daily-run-skip-reason">Skipped: {run.skip_reason}</div>}
           {run.issues?.map((i, k) => <div key={k} className="text-xs flex gap-1 text-amber-800" data-testid={`daily-run-issue-${i.code}`}><Info size={12} className="mt-0.5 shrink-0" />{i.message}</div>)}
           {run.status !== "skipped" && <>
             <div className="space-y-2"><h2 className="font-heading text-lg font-black">Absences</h2>
-              <AbsenceList absences={run.absences} canManage={canManage} onConfirm={(a, decision) => setConfirm({ ...a, decision })} />
-              {canManage && <AddAbsence teachers={lk.teachers} onAdd={(tu, reason) => sub("absences", { teacher_user_id: tu, reason })} />}
+              <AbsenceList absences={run.absences} canManage={editable} onConfirm={(a, decision) => setConfirm({ ...a, decision })} />
+              {editable && <AddAbsence teachers={lk.teachers} onAdd={(tu, reason) => sub("absences", { teacher_user_id: tu, reason })} />}
             </div>
             <div className="space-y-2"><h2 className="font-heading text-lg font-black">Cover plan</h2>
-              <CoverTable rows={run.assignments} teachers={lk.teachers} canManage={canManage} onOverride={(key, tu) => sub(`assignments/${encodeURIComponent(key)}/override`, { substitute_teacher_user_id: tu })} />
-              <UncoveredList rows={run.uncovered} teachers={lk.teachers} canManage={canManage}
+              <CoverTable rows={run.assignments} teachers={freeTeachers} canManage={editable} onOverride={(key, tu) => sub(`assignments/${encodeURIComponent(key)}/override`, { substitute_teacher_user_id: tu })} />
+              <UncoveredList rows={run.uncovered} teachers={freeTeachers} canManage={editable}
                 onDecide={(key, decision) => sub(`uncovered/${encodeURIComponent(key)}/decide`, { decision })}
                 onOverride={(key, tu) => sub(`assignments/${encodeURIComponent(key)}/override`, { substitute_teacher_user_id: tu })} />
               {!run.assignments.length && !run.uncovered.length && <div className="text-xs text-[var(--tinted-grey-500)]">No periods need cover.</div>}
@@ -95,7 +99,7 @@ export default function DailyRunsPage() {
           <div><div className="overline text-[10px] mb-1">History</div><RunHistory history={run.history || []} /></div>
         </section>
       )}
-      <ConfirmDialog target={confirm} onClose={() => setConfirm(null)}
+      <ConfirmDialog key={confirm ? `${confirm.teacher_user_id}-${confirm.decision}` : "none"} target={confirm} onClose={() => setConfirm(null)}
         onSubmit={(reason) => { const c = confirm; setConfirm(null); sub(`absences/${c.teacher_user_id}/confirm`, { decision: c.decision, reason }); }} />
     </div>
   );

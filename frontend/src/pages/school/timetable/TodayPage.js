@@ -10,7 +10,7 @@ import { useLookups, StatusPill, todayIso } from "./genShared";
 
 const DECISION_LABEL = { free_period: "Supervised free period", merge: "Merged class", cancel: "Period cancelled" };
 
-function DayRow({ r }) {
+function DayRow({ r, mine }) {
   const covered = !!r.substitute_name;
   return (
     <tr className={`border-t border-[var(--tinted-grey-200)] ${r.kind === "proxy_duty" || covered ? "bg-[var(--klein)]/5" : ""}`} data-testid={`daily-row-${r.section_id}-${r.period_no}-${r.kind}`}>
@@ -20,7 +20,7 @@ function DayRow({ r }) {
       <td className="p-2">
         {covered ? <><span className="line-through text-[var(--tinted-grey-500)]">{r.teacher_name}</span>
           <div className="flex items-center gap-1 font-semibold text-[var(--klein)]" data-testid={`daily-sub-${r.section_id}-${r.period_no}`}><UserSwitch size={12} />{r.substitute_name}</div></> : r.teacher_name}
-        {r.kind === "proxy_duty" && <div className="text-[10px] font-mono uppercase text-[var(--klein)]">your proxy duty</div>}
+        {r.kind === "proxy_duty" && <div className="text-[10px] font-mono uppercase text-[var(--klein)]">{mine ? "your proxy duty" : "proxy duty"}</div>}
         {r.period_decision && <div className="text-[10px] text-amber-700">{DECISION_LABEL[r.period_decision]}</div>}
       </td>
       <td className="p-2 font-mono text-[10px]">{r.room || ""}</td>
@@ -60,7 +60,7 @@ export default function TodayPage() {
             <SelectContent>
               <SelectItem value="mine">My day</SelectItem>
               {!isTeacher && <SelectItem value="all">Whole school</SelectItem>}
-              {lk.sections.map((s) => <SelectItem key={s.id} value={`sec:${s.id}`}>Class {lk.sectionName(s.id)}</SelectItem>)}
+              {lk.sections.map((s) => <SelectItem key={s.id} value={`sec:${s.id}`}>{lk.sectionName(s.id)}</SelectItem>)}
               {!isTeacher && lk.teachers.map((t) => <SelectItem key={t.id} value={`t:${t.id}`}>{t.full_name}</SelectItem>)}
             </SelectContent></Select>
         </div>
@@ -75,7 +75,7 @@ export default function TodayPage() {
           {!day.non_working_reason && (day.rows.length ? (
             <div className="overflow-x-auto"><table className="w-full text-xs">
               <thead><tr className="text-left overline text-[9px]"><th className="p-2">Period</th><th className="p-2">Class</th><th className="p-2">Subject</th><th className="p-2">Teacher</th><th className="p-2">Room</th></tr></thead>
-              <tbody>{day.rows.map((r) => <DayRow key={`${r.section_id}-${r.period_no}-${r.kind}`} r={r} />)}</tbody>
+              <tbody>{day.rows.map((r) => <DayRow key={`${r.section_id}-${r.period_no}-${r.kind}`} r={r} mine={scope === "mine"} />)}</tbody>
             </table></div>
           ) : <div className="text-xs text-[var(--tinted-grey-500)]" data-testid="today-empty">Nothing scheduled.</div>)}
         </section>

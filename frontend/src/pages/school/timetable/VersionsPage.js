@@ -36,7 +36,7 @@ function ExportPanel({ yearId, versions }) {
     <section className="border border-[var(--tinted-grey-200)] bg-white p-5 space-y-3" data-testid="export-panel">
       <h2 className="font-heading text-lg font-black">Download</h2>
       <p className="text-xs text-[var(--tinted-grey-500)]">Every file shows the school, academic year, version and draft/published status.</p>
-      <div className="grid sm:grid-cols-3 gap-2">
+      <div className="grid gap-2">
         <Select value={format} onValueChange={setFormat}><SelectTrigger data-testid="export-format"><SelectValue /></SelectTrigger>
           <SelectContent><SelectItem value="pdf">PDF (print)</SelectItem><SelectItem value="xlsx">Excel (review)</SelectItem><SelectItem value="csv">CSV (data)</SelectItem></SelectContent></Select>
         <Select value={view} onValueChange={setView}><SelectTrigger data-testid="export-view"><SelectValue /></SelectTrigger>

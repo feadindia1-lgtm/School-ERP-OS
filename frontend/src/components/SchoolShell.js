@@ -29,6 +29,7 @@ const NAV_ADMISSIONS = [
 
 export default function SchoolShell() {
   const { user, logout, tenant } = useAuth();
+  const can = (p) => !!user?.permissions?.includes(p);
   const navigate = useNavigate();
   const [themeApplied, setThemeApplied] = useState(false);
 
@@ -133,9 +134,9 @@ export default function SchoolShell() {
               <div className="space-y-1">
                 <SidebarLink to="/school/timetable" icon={Table} label="Master grid" testid="sch-nav-tt-grid" end />
                 <SidebarLink to="/school/timetable/today" icon={SunHorizon} label="Daily schedule" testid="sch-nav-tt-today" />
-                <SidebarLink to="/school/timetable/generate" icon={Lightning} label="Generator" testid="sch-nav-tt-generate" />
-                <SidebarLink to="/school/timetable/versions" icon={Stack} label="Publish & versions" testid="sch-nav-tt-versions" />
-                <SidebarLink to="/school/timetable/daily-runs" icon={CalendarDot} label="Daily proxy run" testid="sch-nav-tt-daily-runs" />
+                {can("timetable.manage") && <SidebarLink to="/school/timetable/generate" icon={Lightning} label="Generator" testid="sch-nav-tt-generate" />}
+                {can("timetable.publish") && <SidebarLink to="/school/timetable/versions" icon={Stack} label="Publish & versions" testid="sch-nav-tt-versions" />}
+                {can("proxy.manage") && <SidebarLink to="/school/timetable/daily-runs" icon={CalendarDot} label="Daily proxy run" testid="sch-nav-tt-daily-runs" />}
                 <SidebarLink to="/school/timetable/proxy" icon={UserSwitch} label="Substitutes" testid="sch-nav-tt-proxy" />
                 <SidebarLink to="/school/timetable/proxy-config" icon={Gear} label="Proxy rules" testid="sch-nav-tt-proxy-config" />
               </div>

@@ -39,6 +39,23 @@ SLOT_FIELDS = ["academic_year_id", "class_id", "section_id", "bell_schedule_id",
 
 
 # ---------------- settings ----------------
+class _YearLock:
+    """Per tenant/year write lock so applies/restores/publishes never interleave."""
+    def __init__(self, db, tid: str, yid: str):
+        self.db, self.key = db, f"{tid}:{yid}"
+
+    async def __aenter__(self):
+        stale = (datetime.now(timezone.utc).timestamp() - 120)
+        await self.db.timetable_locks.delete_one({"_id": self.key, "at": {"$lt": stale}})
+        try:
+            await self.db.timetable_locks.insert_one({"_id": self.key, "at": datetime.now(timezone.utc).timestamp()})
+        except DuplicateKeyError:
+            raise HTTPException(status_code=409, detail={"code": "timetable_busy", "message": "Another timetable change is in progress — try again in a moment"})
+
+    async def __aexit__(self, *exc):
+        await self.db.timetable_locks.delete_one({"_id": self.key})
+
+
 async def _settings(db, tid: str, yid: str) -> dict:
     doc = await db.timetable_generator_settings.find_one({"tenant_id": tid, "academic_year_id": yid})
     return doc or GeneratorSettings(tenant_id=tid, academic_year_id=yid).model_dump(exclude={"id"})
@@ -308,6 +325,13 @@ async def apply_run(rid: str, payload: ApplyIn, request: Request, user: dict = D
                             "message": f"{len(run['deficiencies'])} lesson group(s) could not be fully placed. Confirm to save as a partial draft.",
                             "deficiencies": run["deficiencies"]})
     await _assert_year_editable(db, tid, run["academic_year_id"])
+    async with _YearLock(db, tid, run["academic_year_id"]):
+        return await _apply_locked(db, tid, rid, run, request, user)
+
+
+async def _apply_locked(db, tid: str, rid: str, run: dict, request: Request, user: dict) -> dict:
+    if await db.timetable_generation_runs.find_one({"_id": run["_id"], "applied_at": {"$ne": None}}):
+        return {"applied": True, "already_applied": True, "run": _out(run)}
     problem, ctx = await _build_problem(db, tid, run["academic_year_id"], run["mode"], run["section_ids"])
     if problem_hash(problem) != run["input_hash"] or ctx["scope"] != run["section_ids"]:
         raise HTTPException(status_code=409, detail={"code": "stale_run",
@@ -386,6 +410,11 @@ async def validate_school(payload: SchoolPublishIn, user: dict = Depends(require
 async def publish_school(payload: SchoolPublishIn, request: Request, user: dict = Depends(require_permission(P_TIMETABLE_PUBLISH))):
     db = get_db(); tid = user["tenant_id"]; yid = payload.academic_year_id
     await _assert_year_editable(db, tid, yid)
+    async with _YearLock(db, tid, yid):
+        return await _publish_locked(db, tid, yid, payload, request, user)
+
+
+async def _publish_locked(db, tid: str, yid: str, payload: SchoolPublishIn, request: Request, user: dict) -> dict:
     v = await _validate_school(db, tid, yid)
     if not v["ok"]:
         raise HTTPException(status_code=409, detail={"code": "validation_failed",
@@ -399,14 +428,12 @@ async def publish_school(payload: SchoolPublishIn, request: Request, user: dict 
     doc = TimetableVersion(tenant_id=tid, academic_year_id=yid, version_no=(last["version_no"] + 1) if last else 1,
                            slots=snap, section_ids=section_ids, published_by_user_id=user.get("id"),
                            published_at=now, notes=payload.notes).to_mongo()
-    doc["is_current"] = False
     try:
         res = await db.timetable_versions.insert_one(doc)
     except DuplicateKeyError:
         raise HTTPException(status_code=409, detail={"code": "publish_in_progress", "message": "Another publish just happened. Refresh and retry."})
     await db.timetable_versions.update_many({"tenant_id": tid, "academic_year_id": yid, "_id": {"$ne": res.inserted_id}},
                                             {"$set": {"is_current": False, "status": "superseded"}})
-    await db.timetable_versions.update_one({"_id": res.inserted_id}, {"$set": {"is_current": True}})
     await db.timetable_section_meta.update_many({"tenant_id": tid, "academic_year_id": yid, "section_id": {"$in": section_ids}}, {"$set": {
         "status": "published", "published_at": now, "published_by_user_id": user.get("id"), "has_unpublished_changes": False,
         "last_validated_at": now, "last_validation_ok": True, "version": doc["version_no"], "partial_draft": False, "updated_at": now}})
@@ -443,9 +470,10 @@ async def restore_version(vid: str, request: Request, user: dict = Depends(requi
                                                    "locked": True}).to_list(500)
     if locked:
         raise HTTPException(status_code=409, detail={"code": "timetable_locked", "message": f"Unlock {len(locked)} section(s) before restoring"})
-    await db.timetable_slots.delete_many({"tenant_id": tid, "academic_year_id": yid, "section_id": {"$in": ver["section_ids"]}})
-    if ver["slots"]:
-        await db.timetable_slots.insert_many([TimetableSlot(tenant_id=tid, **s).to_mongo() for s in ver["slots"]])
+    async with _YearLock(db, tid, yid):
+        await db.timetable_slots.delete_many({"tenant_id": tid, "academic_year_id": yid, "section_id": {"$in": ver["section_ids"]}})
+        if ver["slots"]:
+            await db.timetable_slots.insert_many([TimetableSlot(tenant_id=tid, **s).to_mongo() for s in ver["slots"]])
     await db.timetable_section_meta.update_many({"tenant_id": tid, "academic_year_id": yid, "section_id": {"$in": ver["section_ids"]}}, {"$set": {
         "status": "draft", "has_unpublished_changes": True, "last_validation_ok": None, "partial_draft": False,
         "restored_from_version_id": vid, "updated_at": _now()}})
@@ -455,7 +483,7 @@ async def restore_version(vid: str, request: Request, user: dict = Depends(requi
 
 
 async def current_version(db, tid: str, yid: str) -> dict | None:
-    return await db.timetable_versions.find_one({"tenant_id": tid, "academic_year_id": yid, "is_current": True})
+    return await db.timetable_versions.find_one({"tenant_id": tid, "academic_year_id": yid, "is_current": True}, sort=[("version_no", -1)])
 
 
 async def published_slots(db, tid: str, yid: str, weekday: str | None = None) -> list[dict]:

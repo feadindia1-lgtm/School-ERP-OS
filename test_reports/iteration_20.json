@@ -1,0 +1,54 @@
+{
+  "summary": "Iteration 20: tested the whole-school timetable generator, versions/exports and daily proxy runs end to end (backend and frontend). Backend: the existing suite test_whole_school_tt_proxy.py passed 17/17. The older suites test_timetable.py and test_stabilization_a_timetable.py passed 40/40, so no regressions there. A new edge-case file, test_whole_school_tt_proxy_edge.py, passed 9/9. It covers: fill mode keeps existing cells; a locked section is skipped by the generator; restore is blocked (409 timetable_locked) while a section is locked; override (busy teacher gives 409 substitute_unavailable, a free teacher is accepted, a non-teacher gives 400, an unknown key gives 404); manual record absence (validation returns 422/400); reject, then approve/reject on the rejected run gives 409, then retry, approve and retry again without duplicates; teacher role gets 403 on run/publish/restore/reject/outbox; cross-tenant calls get 404; invalid timezone and approval mode are rejected. Running both new-feature files together: 26/26 pass. Frontend (Playwright on a fresh TEST school wg-a-uf6efe): generator partial run with deficiencies, consent dialog and save, then a complete run saved as draft; versions page (validate, partial draft blocks publish with an error toast, publish v1/v2 PUBLISHED/SUPERSEDED, restore via window.confirm, PDF/XLSX/CSV downloads); daily runs (Sunday Skipped with reason, unmarked teacher flagged, confirm absent with reason shows 'Confirmed by', record absence, cover table, override with a busy teacher shows an error toast, Approve gives Applied, Retry adds no duplicates, Reject via window.prompt); Today page shows substitutes and proxy-duty rows; proxy config (timezone validation toast, save persists after reload); substitute teacher's alerts bell shows 'Proxy duty assigned' and mark read works; 390px mobile has no horizontal overflow. All core flows work. A few minor bugs and UX issues are listed below.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/v1/school/proxy/runs/{id}/assignments/{key}/override", "issue": "When the chosen substitute is busy or absent, the endpoint returns 409 substitute_unavailable but still saves the bad override on the run, because plan_run with extra_set runs before the check. Effects: the run's revision goes up; a stale issue 'chosen substitute is no longer free — re-ranked' stays visible; a history entry 'override' is written; and on any later retry the saved override is used silently once that teacher becomes free. Reproduced via the API: after the 409, overrides[key] still holds the busy teacher and the issues list contains override_invalid. Fix: check that the teacher is free (busy_at, unavailable, ot != tu) before saving, or roll back the overrides on 409."},
+      {"endpoint": "GET /api/v1/school/timetable/daily", "issue": "proxy_duty rows always have room=null because row() for substitutions has no room_id (it could be copied from the original slot). Also, any user with timetable.view can pass another teacher_user_id or see the whole school; this may be acceptable."},
+      {"endpoint": "POST /api/v1/school/timetable/school/publish", "issue": "Whole-school publish does not check locked sections. Per-section publish refuses locked sections, and restore refuses them too, so behaviour is inconsistent. Low priority; confirm the intended behaviour."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "DailyRunParts ConfirmDialog", "issue": "The reason text is not reset between openings. The dialog stays mounted and only returns null, so useState(reason) keeps the previous value. The next Absent/Present confirmation opens pre-filled with the old reason, which could put a wrong reason in the audit log.", "selector": "[data-testid='input-confirm-reason']", "priority": "MEDIUM"},
+      {"component": "DailyRunParts CoverTable", "issue": "The override select lists every teacher, including teachers who are busy at that period and teachers already marked absent (e.g. Teacher T5 after being recorded absent). Picking one only gives an error toast, and the backend leaves a stale issue (see the backend issue). Filter or disable unavailable teachers, or show the alternatives from the assignment.", "selector": "[data-testid^='cover-override-']", "priority": "LOW"},
+      {"component": "DailyRunsPage on a rejected run", "issue": "When status is rejected, cover-override selects and uncovered decision buttons are still active. Using them re-plans the run and silently drops the rejected status.", "selector": "[data-testid^='cover-override-']", "priority": "LOW"},
+      {"component": "TodayPage scope select", "issue": "Section options read 'Class Class 6 - A' (the 'Class' prefix is doubled, since lk.sectionName already includes the class name).", "selector": "[data-testid='today-scope']", "priority": "LOW"},
+      {"component": "TodayPage DayRow", "issue": "When an admin views another teacher (scope t:<id>), rows still say 'YOUR PROXY DUTY'. It should read 'Proxy duty' unless scope is 'mine'.", "selector": "[data-testid$='-proxy_duty']", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "/school/timetable/versions Download panel", "issues": ["On desktop the export-view and export-source selects are too narrow and cut off their text ('By class / sec', 'Current publi')."]},
+      {"screen": "/school/timetable/daily-runs and /today", "issues": ["They use the browser's native <input type='date'> instead of the shadcn Calendar/Popover date picker."]},
+      {"screen": "Generator rules on mobile 390px", "issues": ["The subject-rule 'Max/day' number input is so narrow that its value is cut off."]},
+      {"screen": "Teacher login", "issues": ["Teachers see admin-only timetable nav links (Generator, Publish & versions, Daily proxy run, Proxy rules). This looks like the existing ungated sidebar pattern. The teacher landing page also shows a toast 'Missing permission(s): audit.view.school', which is probably pre-existing."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_whole_school_tt_proxy.py",
+    "/app/backend/tests/test_whole_school_tt_proxy_edge.py",
+    "/app/test_reports/pytest/iter20_wg.xml",
+    "/app/test_reports/pytest/iter20_edge.xml"
+  ],
+  "action_items": [
+    "Override endpoint: check the substitute is available BEFORE saving the override (or roll back on 409) so a rejected override does not stay on the run or get used silently later.",
+    "ConfirmDialog: reset the reason state when target changes (key the dialog by target, or useEffect(() => setReason(''), [target])).",
+    "CoverTable/UncoveredList: hide or disable teachers who are busy at that period or are absent; disable editing when run.status is rejected or applied.",
+    "TodayPage: fix the doubled 'Class Class' label; show 'Proxy duty' (not 'your proxy duty') when scope is not 'mine'; include room on proxy_duty rows in the backend.",
+    "Widen the export selects on the Versions page; consider using the shadcn date picker in place of the native date input."
+  ],
+  "critical_code_review_comments": [
+    "apply_run (generator) and restore_version use delete_many followed by insert_many with no transaction or claim lock. Two concurrent applies or restores could interleave and leave a section with duplicate or missing slots. Consider a per-year processing flag like proxy_runs._claim.",
+    "publish_school marks the new version current with two separate updates (update_many on the others, then update_one). There is a short window with no current version, so daily/proxy reads during publish could fall back to live slots. Consider a single ordered operation or a transaction.",
+    "proxy_run_routes.py is 740 lines (over the 700-line guideline). Consider splitting daily/alerts/cron out of the run routes.",
+    "Test helper BASE in test_whole_school_tt_proxy.py has a hard-coded default URL fallback; per the guidelines it should fail fast if REACT_APP_BACKEND_URL is not set.",
+    "_zone() silently falls back to UTC for an unknown tenant timezone. PUT validation prevents bad values, but a tenant with no timezone shows 'UTC' on runs, so new schools default to UTC cutoffs unless the timezone is configured."
+  ],
+  "updated_files": ["/app/backend/tests/test_whole_school_tt_proxy_edge.py"],
+  "success_rate": {"backend": "100% (66/66 tests across 4 files)", "frontend": "~92% (all requested flows work; 5 minor UI bugs found)"},
+  "test_credentials": "UI test school (TEST, created via API): owner own-uf6efe@wga.example.com / SchoolOwner@123; teachers t1..t5-uf6efe@wga.example.com / Teacher@123; slug wg-a-uf6efe, year WGuf6efe. It now has published v2, an applied proxy run for 2026-11-16 (T3 and T5 absent, T1/T2 covering), a Sunday skipped run for 2026-11-15, and a 2026-11-17 run (rejected, then re-run). The suites also created wg-a-*/wg-b-* TEST tenants. The real school umv-hajipur was not touched.",
+  "seed_data_creation": "Only throwaway TEST tenants with slugs wg-a-*/wg-b-* (created by the suites and by the UI seed). They need cleanup by the agent cleanup script; I did not delete anything.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run backend suites from /app/backend with `python -m pytest tests/test_whole_school_tt_proxy.py tests/test_whole_school_tt_proxy_edge.py -n 0 -q` (the edge file imports the base module and re-runs its bootstrap with a new RUN id). UI login: use the sidebar links after login (sch-nav-tt-*). Waiting ~2s after login before page.goto is enough for the session cookie. AlertsBell renders twice (sidebar and mobile bar), so use the :visible selector. After the main agent fixes things, retest: an override returning 409 does not change the run's overrides/revision; the ConfirmDialog reason resets between openings."
+}

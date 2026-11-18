@@ -65,7 +65,7 @@ export function CoverTable({ rows, teachers, canManage, onOverride }) {
               {canManage && a.state === "proposed" ? (
                 <Select value={a.substitute_teacher_user_id} onValueChange={(v) => onOverride(a.key, v)}>
                   <SelectTrigger className="h-8 w-44" data-testid={`cover-override-${a.key}`}><SelectValue /></SelectTrigger>
-                  <SelectContent>{teachers.filter((t) => t.id !== a.original_teacher_user_id).map((t) => <SelectItem key={t.id} value={t.id}>{t.full_name}</SelectItem>)}</SelectContent>
+                  <SelectContent>{[{ id: a.substitute_teacher_user_id, full_name: a.substitute_name }, ...teachers.filter((t) => t.id !== a.original_teacher_user_id && t.id !== a.substitute_teacher_user_id)].map((t) => <SelectItem key={t.id} value={t.id}>{t.full_name}{(a.alternatives || []).some((x) => x.teacher_user_id === t.id) ? " ★" : ""}</SelectItem>)}</SelectContent>
                 </Select>
               ) : <span data-testid={`cover-substitute-${a.key}`}>{a.substitute_name}</span>}
               {a.rank_score != null && <div className="text-[10px] font-mono text-[var(--tinted-grey-500)]">score {a.rank_score}</div>}
