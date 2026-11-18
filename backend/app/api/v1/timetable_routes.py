@@ -812,11 +812,24 @@ class UpdateProxyConfig(BaseModel):
     notify_class_teacher: bool | None = None
     notify_admin: bool | None = None
     notes: str | None = None
+    approval_mode: str | None = Field(default=None, pattern="^(approval_required|auto_apply)$")
+    timezone: str | None = None
+
+
+_HHMM = __import__("re").compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+async def _config_out(db, tid: str, cfg: dict) -> dict:
+    tenant = await db.tenants.find_one({"_id": _oid(tid)}, {"timezone": 1})
+    out = _out(cfg); out.setdefault("approval_mode", "approval_required")
+    out["timezone"] = (tenant or {}).get("timezone") or "UTC"
+    return out
 
 
 @router.get("/proxy/config")
 async def get_proxy_config(user: dict = Depends(require_permission(P_PROXY_VIEW))):
-    return _out(await _get_proxy_config(get_db(), user["tenant_id"]))
+    db = get_db()
+    return await _config_out(db, user["tenant_id"], await _get_proxy_config(db, user["tenant_id"]))
 
 
 @router.put("/proxy/config")
@@ -825,12 +838,26 @@ async def update_proxy_config(payload: UpdateProxyConfig, request: Request, user
     cfg = await _get_proxy_config(db, tid)
     updates = payload.model_dump(exclude_none=True)
     if not updates: raise HTTPException(status_code=400, detail="No fields to update")
+    for k in ("cutoff_time", "auto_run_time"):
+        if k in updates and not _HHMM.match(updates[k]):
+            raise HTTPException(status_code=400, detail=f"{k} must be HH:MM (24h)")
+    tz = updates.pop("timezone", None)
+    if tz:
+        from zoneinfo import available_timezones
+        if tz not in available_timezones():
+            raise HTTPException(status_code=400, detail="Unknown timezone (use an IANA name like Asia/Kolkata)")
+        old_t = await db.tenants.find_one({"_id": _oid(tid)}, {"timezone": 1})
+        await db.tenants.update_one({"_id": _oid(tid)}, {"$set": {"timezone": tz}})
+        await log_event(action="school.timezone.update", resource="tenant", resource_id=tid, tenant_id=tid, actor=user,
+                        request=request, old_value={"timezone": (old_t or {}).get("timezone")}, new_value={"timezone": tz})
+    if not updates:
+        return await _config_out(db, tid, cfg)
     updates["updated_at"] = _now()
     await db.proxy_configs.update_one({"_id": cfg["_id"]}, {"$set": updates})
     await log_event(action="proxy.config.update", resource="proxy_config",
                     resource_id=str(cfg["_id"]), tenant_id=tid, actor=user, request=request,
                     new_value={k: v for k, v in updates.items() if k != "updated_at"})
-    return _out(await db.proxy_configs.find_one({"_id": cfg["_id"]}))
+    return await _config_out(db, tid, await db.proxy_configs.find_one({"_id": cfg["_id"]}))
 
 
 # ============================================================

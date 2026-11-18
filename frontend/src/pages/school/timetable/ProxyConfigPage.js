@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { FloppyDisk, Info } from "@phosphor-icons/react";
 
 export default function ProxyConfigPage() {
@@ -45,6 +46,8 @@ export default function ProxyConfigPage() {
         notify_substitute: !!cfg.notify_substitute,
         notify_class_teacher: !!cfg.notify_class_teacher,
         notify_admin: !!cfg.notify_admin,
+        approval_mode: cfg.approval_mode,
+        timezone: cfg.timezone,
       };
       await api.put("/school/proxy/config", payload);
       toast.success("Saved");
@@ -73,7 +76,7 @@ export default function ProxyConfigPage() {
           <Switch checked={cfg.use_leave_source} onCheckedChange={(v) => update({ use_leave_source: v })} data-testid="toggle-use-leave" />
         </div>
         <div className="flex items-center justify-between gap-3">
-          <Label>Unmarked attendance after cutoff triggers absence</Label>
+          <Label>Unmarked attendance after cutoff is flagged for admin to confirm</Label>
           <Switch checked={cfg.use_attendance_source} onCheckedChange={(v) => update({ use_attendance_source: v })} data-testid="toggle-use-attendance" />
         </div>
         <div className="grid md:grid-cols-2 gap-3">
@@ -87,15 +90,33 @@ export default function ProxyConfigPage() {
           </div>
         </div>
         <div className="flex items-center justify-between gap-3">
-          <Label>Auto-detect at a daily time (future)</Label>
+          <Label>Run the daily proxy plan automatically</Label>
           <Switch checked={cfg.auto_run_enabled} onCheckedChange={(v) => update({ auto_run_enabled: v })} data-testid="toggle-auto-run" />
         </div>
-        {cfg.auto_run_enabled && (
+        <div className="grid md:grid-cols-2 gap-3">
           <div>
-            <Label>Auto-run time</Label>
+            <Label>Auto-run time (school local, after cutoff)</Label>
             <Input value={cfg.auto_run_time} onChange={(e) => update({ auto_run_time: e.target.value })} data-testid="input-auto-run-time" />
           </div>
-        )}
+          <div>
+            <Label>School timezone (IANA)</Label>
+            <Input value={cfg.timezone || ""} onChange={(e) => update({ timezone: e.target.value })} placeholder="Asia/Kolkata" data-testid="input-school-timezone" />
+          </div>
+        </div>
+        <div className="text-[11px] text-[var(--tinted-grey-500)]">Skips weekly offs, holidays and non-working days. Checked every 15 minutes.</div>
+      </section>
+
+      <section className="space-y-3 border border-[var(--tinted-grey-200)] bg-white p-4">
+        <h2 className="font-heading text-lg font-black">Going live</h2>
+        <Label>When a daily plan is ready</Label>
+        <Select value={cfg.approval_mode || "approval_required"} onValueChange={(v) => update({ approval_mode: v })}>
+          <SelectTrigger data-testid="select-approval-mode"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="approval_required">Admin approval required</SelectItem>
+            <SelectItem value="auto_apply">Auto-apply when fully covered</SelectItem>
+          </SelectContent>
+        </Select>
+        <div className="text-[11px] text-[var(--tinted-grey-500)]">Auto-apply never applies a plan with unconfirmed absences, uncovered periods or missing attendance — those always wait for an admin.</div>
       </section>
 
       <section className="space-y-3 border border-[var(--tinted-grey-200)] bg-white p-4">

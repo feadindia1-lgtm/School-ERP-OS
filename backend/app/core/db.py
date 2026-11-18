@@ -37,6 +37,21 @@ async def ensure_indexes() -> None:
     await db.audit_logs.create_index([("tenant_id", 1), ("created_at", -1)])
     await db.audit_logs.create_index("actor_id")
     await db.alerts.create_index([("tenant_id", 1), ("acknowledged", 1), ("created_at", -1)])
+    await db.alerts.create_index([("tenant_id", 1), ("user_id", 1), ("created_at", -1)])
+    await db.alerts.create_index("dedupe_key", unique=True, partialFilterExpression={"dedupe_key": {"$type": "string"}})
+    # Timetable generation / versions / daily proxy runs
+    await db.timetable_generation_runs.create_index([("tenant_id", 1), ("academic_year_id", 1), ("created_at", -1)])
+    await db.timetable_generator_settings.create_index([("tenant_id", 1), ("academic_year_id", 1)], unique=True)
+    await db.timetable_versions.create_index([("tenant_id", 1), ("academic_year_id", 1), ("version_no", 1)], unique=True)
+    await db.timetable_versions.create_index([("tenant_id", 1), ("academic_year_id", 1), ("is_current", 1)])
+    await db.timetable_slots.create_index([("tenant_id", 1), ("academic_year_id", 1), ("section_id", 1), ("weekday", 1), ("period_no", 1)])
+    await db.timetable_slots.create_index([("tenant_id", 1), ("academic_year_id", 1), ("weekday", 1), ("period_no", 1), ("teacher_user_id", 1)])
+    await db.proxy_runs.create_index([("tenant_id", 1), ("date", 1)], unique=True)
+    await db.substitutions.create_index([("tenant_id", 1), ("date", 1), ("section_id", 1), ("period_no", 1)])
+    await db.substitutions.create_index([("tenant_id", 1), ("run_key", 1)], unique=True,
+                                        partialFilterExpression={"run_key": {"$type": "string"}})
+    await db.outbox_events.create_index([("tenant_id", 1), ("dedupe_key", 1)], unique=True)
+    await db.outbox_events.create_index([("tenant_id", 1), ("created_at", -1)])
     await db.login_attempts.create_index("identifier")
     await db.login_attempts.create_index("last_attempt", expireAfterSeconds=86400)
     await db.password_reset_tokens.create_index(

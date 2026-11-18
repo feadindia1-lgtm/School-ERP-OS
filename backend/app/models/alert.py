@@ -10,3 +10,5 @@ class Alert(BaseDocument):
     resource: str | None = None   # e.g. "tenant", "subscription"
     resource_id: str | None = None
     acknowledged: bool = False
+    user_id: str | None = None    # targeted in-app recipient (None = tenant/platform-wide)
+    dedupe_key: str | None = None # idempotency key for repeat-safe alerts

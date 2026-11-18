@@ -3,8 +3,8 @@ from fastapi import APIRouter
 
 from app.api.v1 import (
     academic_routes, admission_routes, applicant_routes, attendance_routes, auth_routes,
-    crm_routes, meta_routes, platform_routes, school_routes, staff_account_routes,
-    staff_routes, student_routes, timetable_routes,
+    crm_routes, meta_routes, platform_routes, proxy_run_routes, school_routes, staff_account_routes,
+    staff_routes, student_routes, timetable_gen_routes, timetable_routes,
 )
 
 api_v1 = APIRouter(prefix="/api/v1")
@@ -22,3 +22,6 @@ api_v1.include_router(staff_account_routes.router)
 api_v1.include_router(staff_routes.router)
 api_v1.include_router(attendance_routes.router)
 api_v1.include_router(timetable_routes.router)
+api_v1.include_router(timetable_gen_routes.router)
+api_v1.include_router(proxy_run_routes.router)
+api_v1.include_router(proxy_run_routes.cron_router)

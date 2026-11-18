@@ -102,6 +102,9 @@ class Substitution(BaseDocument):
     decision_reason: str | None = None
     cancelled_at: str | None = None
 
+    proxy_run_id: str | None = None          # set when created by a daily proxy run
+    run_key: str | None = None               # idempotency key for run-applied substitutions
+
     notes: str | None = None
 
 
@@ -117,7 +120,8 @@ class ProxyConfig(BaseDocument):
 
     # Auto-detection
     auto_run_enabled: bool = False
-    auto_run_time: str = "08:00"             # when scheduler would fire (future prompt)
+    auto_run_time: str = "09:45"             # school-local time the scheduled daily run fires
+    approval_mode: str = "approval_required"  # approval_required | auto_apply
 
     # Ranking preferences
     require_subject_match: bool = False
@@ -130,3 +134,83 @@ class ProxyConfig(BaseDocument):
     notify_admin: bool = True
 
     notes: str | None = None
+
+
+PROXY_RUN_STATUS = ["skipped", "no_action", "needs_review", "awaiting_approval", "applied", "rejected", "failed"]
+
+
+class GeneratorSettings(BaseDocument):
+    """Per tenant/year constraint settings for the whole-school generator."""
+    tenant_id: str
+    academic_year_id: str
+    default_subject_max_per_day: int = 2
+    default_teacher_max_per_day: int = 6
+    subject_rules: list[dict] = Field(default_factory=list)   # [{subject_id, max_per_day, room_type}]
+    teacher_rules: list[dict] = Field(default_factory=list)   # [{teacher_user_id, max_per_day, unavailable: ["mon-1"]}]
+
+
+class GenerationRun(BaseDocument):
+    tenant_id: str
+    academic_year_id: str
+    mode: str = "replace"                   # replace | fill
+    section_ids: list[str] = Field(default_factory=list)
+    status: str = "complete"                # complete | partial | no_demands
+    input_hash: str
+    seed: int = 42
+    placements: list[dict] = Field(default_factory=list)
+    deficiencies: list[dict] = Field(default_factory=list)
+    diagnostics: list[dict] = Field(default_factory=list)
+    stats: dict = Field(default_factory=dict)
+    created_by_user_id: str | None = None
+    applied_at: str | None = None
+    applied_by_user_id: str | None = None
+    applied_as_partial: bool = False
+
+
+class TimetableVersion(BaseDocument):
+    """Immutable whole-school snapshot created on each school-wide publish."""
+    tenant_id: str
+    academic_year_id: str
+    version_no: int
+    status: str = "published"               # published | superseded
+    is_current: bool = True
+    slots: list[dict] = Field(default_factory=list)
+    section_ids: list[str] = Field(default_factory=list)
+    published_by_user_id: str | None = None
+    published_at: str | None = None
+    restored_from_version_id: str | None = None
+    notes: str | None = None
+
+
+class ProxyRun(BaseDocument):
+    """One daily proxy run per tenant per date; retries update it in place."""
+    tenant_id: str
+    date: str
+    academic_year_id: str | None = None
+    status: str = "needs_review"            # PROXY_RUN_STATUS
+    trigger: str = "manual"                 # manual | scheduled
+    revision: int = 0
+    timezone: str = "UTC"
+    attendance_state: str = "ok"            # ok | unavailable | pending_cutoff | disabled
+    skip_reason: str | None = None
+    absences: list[dict] = Field(default_factory=list)
+    assignments: list[dict] = Field(default_factory=list)
+    uncovered: list[dict] = Field(default_factory=list)
+    issues: list[dict] = Field(default_factory=list)
+    overrides: dict = Field(default_factory=dict)          # {section:period: {teacher_user_id, by, at, note}}
+    period_decisions: dict = Field(default_factory=dict)   # {section:period: {decision, by, at, note}}
+    history: list[dict] = Field(default_factory=list)
+    processing: bool = False
+    applied_at: str | None = None
+    applied_by_user_id: str | None = None
+    apply_mode: str | None = None           # manual | auto
+
+
+class OutboxEvent(BaseDocument):
+    """Auditable hook for a later communications module (SMS/WhatsApp/email). Never delivered here."""
+    tenant_id: str
+    event_type: str
+    dedupe_key: str
+    recipients: list[str] = Field(default_factory=list)
+    payload: dict = Field(default_factory=dict)
+    status: str = "pending"                 # pending (no delivery channel in this release)

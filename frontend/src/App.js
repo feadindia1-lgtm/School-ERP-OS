@@ -42,6 +42,10 @@ import { AttendanceRegisterPage, CorrectionsPage, AttendanceConfigPage } from "@
 import TimetableGridPage from "@/pages/school/timetable/TimetableGridPage";
 import ProxyDashboardPage from "@/pages/school/timetable/ProxyDashboardPage";
 import ProxyConfigPage from "@/pages/school/timetable/ProxyConfigPage";
+import GeneratorPage from "@/pages/school/timetable/GeneratorPage";
+import VersionsPage from "@/pages/school/timetable/VersionsPage";
+import DailyRunsPage from "@/pages/school/timetable/DailyRunsPage";
+import TodayPage from "@/pages/school/timetable/TodayPage";
 import FollowupsPage from "@/pages/school/FollowupsPage";
 import AdmissionFormConfigPage from "@/pages/school/AdmissionFormConfigPage";
 import PublicApplyPage from "@/pages/apply/PublicApplyPage";
@@ -125,6 +129,10 @@ export default function App() {
               <Route path="timetable" element={<TimetableGridPage />} />
               <Route path="timetable/proxy" element={<ProxyDashboardPage />} />
               <Route path="timetable/proxy-config" element={<ProxyConfigPage />} />
+              <Route path="timetable/generate" element={<GeneratorPage />} />
+              <Route path="timetable/versions" element={<VersionsPage />} />
+              <Route path="timetable/daily-runs" element={<DailyRunsPage />} />
+              <Route path="timetable/today" element={<TodayPage />} />
             </Route>
 
             <Route path="*" element={<Navigate to="/" replace />} />

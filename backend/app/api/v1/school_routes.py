@@ -202,9 +202,12 @@ async def rbac_catalog(_: dict = Depends(require_tenant_user())):
 @router.get("/audit-logs", response_model=list[AuditLogOut])
 async def school_audit_logs(
     limit: int = Query(100, ge=1, le=500),
+    action: str | None = None,
     user: dict = Depends(require_permission(P_AUDIT_VIEW_SCHOOL)),
 ):
-    docs = await get_db().audit_logs.find({"tenant_id": user["tenant_id"]}).sort("created_at", -1).to_list(limit)
+    q = {"tenant_id": user["tenant_id"]}
+    if action: q["action"] = action
+    docs = await get_db().audit_logs.find(q).sort("created_at", -1).to_list(limit)
     return [
         AuditLogOut(
             id=str(d["_id"]),
@@ -217,6 +220,7 @@ async def school_audit_logs(
             resource_id=d.get("resource_id"),
             ip=d.get("ip"),
             created_at=d["created_at"],
+            metadata=d.get("metadata") or None,
         )
         for d in docs
     ]

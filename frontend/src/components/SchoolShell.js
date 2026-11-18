@@ -6,9 +6,10 @@ import {
   Books, EnvelopeSimple, Sparkle, Kanban, Wall, Calendar, Gear, BookOpen,
   DoorOpen, Bell, UsersThree, IdentificationBadge, AirplaneTilt,
   Clock, QrCode, MapPin, PencilSimple, ListChecks,
-  CalendarCheck, UserSwitch, Table,
+  CalendarCheck, UserSwitch, Table, Lightning, Stack, CalendarDot, SunHorizon,
 } from "@phosphor-icons/react";
 import { useAuth } from "@/context/AuthContext";
+import { AlertsBell } from "@/components/AlertsBell";
 import ImpersonationBanner from "@/components/ImpersonationBanner";
 import { api } from "@/lib/api";
 
@@ -131,6 +132,10 @@ export default function SchoolShell() {
               <div className="overline px-3 mb-2 text-[9px]">Timetable</div>
               <div className="space-y-1">
                 <SidebarLink to="/school/timetable" icon={Table} label="Master grid" testid="sch-nav-tt-grid" end />
+                <SidebarLink to="/school/timetable/today" icon={SunHorizon} label="Daily schedule" testid="sch-nav-tt-today" />
+                <SidebarLink to="/school/timetable/generate" icon={Lightning} label="Generator" testid="sch-nav-tt-generate" />
+                <SidebarLink to="/school/timetable/versions" icon={Stack} label="Publish & versions" testid="sch-nav-tt-versions" />
+                <SidebarLink to="/school/timetable/daily-runs" icon={CalendarDot} label="Daily proxy run" testid="sch-nav-tt-daily-runs" />
                 <SidebarLink to="/school/timetable/proxy" icon={UserSwitch} label="Substitutes" testid="sch-nav-tt-proxy" />
                 <SidebarLink to="/school/timetable/proxy-config" icon={Gear} label="Proxy rules" testid="sch-nav-tt-proxy-config" />
               </div>
@@ -151,10 +156,11 @@ export default function SchoolShell() {
               <div className="h-8 w-8 bg-[var(--tinted-grey-100)] rounded-full flex items-center justify-center">
                 <UserIcon size={16} weight="duotone" />
               </div>
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <div className="text-xs font-mono truncate" data-testid="header-user-email">{user?.email}</div>
                 <div className="overline text-[9px]" data-testid="header-user-role">{user?.role?.replace(/_/g, " ")}</div>
               </div>
+              <AlertsBell />
             </div>
             <button
               data-testid="header-logout-btn"
@@ -176,7 +182,8 @@ export default function SchoolShell() {
             </div>
             <span className="font-heading font-black">{tenant?.short_name || tenant?.name || "School"}</span>
           </div>
-          <button data-testid="mobile-signout" onClick={async () => { await logout(); navigate("/"); }}><SignOut size={20} /></button>
+          <div className="flex items-center gap-3"><span className="lg:hidden"><AlertsBell /></span>
+          <button data-testid="mobile-signout" onClick={async () => { await logout(); navigate("/"); }}><SignOut size={20} /></button></div>
         </div>
 
         <main className="flex-1 min-w-0 lg:pt-0 pt-14">

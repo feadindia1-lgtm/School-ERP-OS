@@ -1,0 +1,8 @@
+crons:
+  - name: proxy-daily-tick
+    description: "Every 15 min: runs each school's daily proxy plan once its local cutoff time has passed"
+    cron: "*/15 * * * *"
+    # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
+    endpoint: "{{BASE_URL}}/api/v1/cron/proxy-tick"
+    method: POST
+    enabled: true
