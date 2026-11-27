@@ -6,7 +6,7 @@ import {
   Books, EnvelopeSimple, Sparkle, Kanban, Wall, Calendar, Gear, BookOpen,
   DoorOpen, Bell, UsersThree, IdentificationBadge, AirplaneTilt,
   Clock, QrCode, MapPin, PencilSimple, ListChecks,
-  CalendarCheck, UserSwitch, Table, Lightning, Stack, CalendarDot, SunHorizon,
+  CalendarCheck, UserSwitch, Table, Lightning, Stack, CalendarDot, SunHorizon, MicrosoftExcelLogo,
 } from "@phosphor-icons/react";
 import { useAuth } from "@/context/AuthContext";
 import { AlertsBell } from "@/components/AlertsBell";
@@ -135,6 +135,7 @@ export default function SchoolShell() {
                 <SidebarLink to="/school/timetable" icon={Table} label="Master grid" testid="sch-nav-tt-grid" end />
                 <SidebarLink to="/school/timetable/today" icon={SunHorizon} label="Daily schedule" testid="sch-nav-tt-today" />
                 {can("timetable.manage") && <SidebarLink to="/school/timetable/generate" icon={Lightning} label="Generator" testid="sch-nav-tt-generate" />}
+                {can("timetable.manage") && <SidebarLink to="/school/timetable/review" icon={MicrosoftExcelLogo} label="Excel review" testid="sch-nav-tt-review" />}
                 {can("timetable.publish") && <SidebarLink to="/school/timetable/versions" icon={Stack} label="Publish & versions" testid="sch-nav-tt-versions" />}
                 {can("proxy.manage") && <SidebarLink to="/school/timetable/daily-runs" icon={CalendarDot} label="Daily proxy run" testid="sch-nav-tt-daily-runs" />}
                 <SidebarLink to="/school/timetable/proxy" icon={UserSwitch} label="Substitutes" testid="sch-nav-tt-proxy" />

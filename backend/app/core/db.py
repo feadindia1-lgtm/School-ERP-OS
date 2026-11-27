@@ -52,6 +52,9 @@ async def ensure_indexes() -> None:
                                         partialFilterExpression={"run_key": {"$type": "string"}})
     await db.outbox_events.create_index([("tenant_id", 1), ("dedupe_key", 1)], unique=True)
     await db.outbox_events.create_index([("tenant_id", 1), ("created_at", -1)])
+    await db.timetable_imports.create_index([("tenant_id", 1), ("academic_year_id", 1), ("created_at", -1)])
+    await db.timetable_imports.create_index([("tenant_id", 1), ("academic_year_id", 1), ("file_sha256", 1), ("status", 1)])
+    await db.timetable_slots.create_index([("tenant_id", 1), ("section_id", 1), ("import_id", 1)])
     await db.login_attempts.create_index("identifier")
     await db.login_attempts.create_index("last_attempt", expireAfterSeconds=86400)
     await db.password_reset_tokens.create_index(

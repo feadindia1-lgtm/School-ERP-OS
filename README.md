@@ -1,1 +1,63 @@
-# Here are your Instructions
+# School OS
+
+Multi-tenant school management platform — React frontend, FastAPI backend (`/api/v1`), MongoDB.
+
+## Whole-school timetable: generate → review in Excel → draft → publish
+
+The database is always the source of truth. Excel is only a controlled review/import format; uploading a
+workbook never changes the published timetable and never publishes.
+
+1. **Generate** (Timetable → Generator, needs *timetable.manage*). Generate the whole school and choose
+   *Save as draft*. Partial results can only be saved as a clearly labelled partial draft.
+2. **Export** (Timetable → Excel review → *Review workbook (.xlsx)*). Pick the *Working draft* or a specific
+   published version. The workbook has:
+   - one sheet per working day — periods down, class-sections across, frozen headings;
+   - each lesson cell shows `Subject · Teacher (Tnn) · Room [Lnn]` and is a dropdown of the lessons allowed
+     for that class (from Teacher Assignments and room rules), plus `FREE` and `UNASSIGNED`;
+   - cells are coloured by teacher (legend on the *Teachers* sheet); colours follow the dropdown choice;
+   - `BREAK` and `—` (period not in that class's bell) cells are locked; FREE is green, UNASSIGNED is amber;
+   - an *About* sheet (school, academic year, version, export time, draft/published status, instructions)
+     and a filterable *Lessons* list;
+   - hidden, signed sheets (`_meta`, `_codes`, `_options`) holding stable ids and the base version.
+   A colour-coded **day-wise PDF** (one page per day, classes across) is available from the same page and
+   from Publish & versions → Download → *Day-wise matrix*.
+3. **Edit in Excel.** Change a lesson by picking from the cell's dropdown.
+   - To remove a lesson pick `FREE` (intended free period) or `UNASSIGNED` (a gap still to fill).
+   - A **blank cell means "unchanged"** — it never deletes a lesson.
+   - Do not rename/delete sheets, insert or delete rows/columns, or edit hidden sheets: the upload will be
+     rejected as changed/tampered. Pasting text that is not a dropdown value is reported with its cell
+     address. Save as `.xlsx` (max 5 MB). Google Sheets/LibreOffice generally keep the dropdowns but may drop
+     sheet protection or conditional colours; the upload still works if the cell values are intact.
+4. **Upload & review** (Excel review → *Choose .xlsx*, needs *timetable.manage*). The upload is checked for
+   school, academic year, signature and base version. It is **rejected as stale** if the timetable changed
+   after export (Master Grid edit, generator, another upload) or a newer version was published. You then see:
+   - a change summary (added / edited / removed / FREE-or-gap marks) with before → after per cell;
+   - blocking errors (teacher/room clashes, lessons in breaks or outside the bell, inactive or unavailable
+     teachers, explicit teacher daily limits, room-type mismatches, locked classes, unknown values);
+   - warnings (missing/excess weekly periods, UNASSIGNED gaps, teachers without an assignment, subject daily
+     limits, ignored blank cells). Missing periods or UNASSIGNED gaps mark the result **PARTIAL**.
+5. **Apply as draft.** Tick the confirmation (and the partial acknowledgement if partial) and click
+   *Apply as draft*. Only changed class-sections are rewritten. Repeated clicks or duplicate uploads are safe.
+6. **Publish** (Timetable → Publish & versions, needs *timetable.publish*): *Validate whole school* then
+   *Publish whole school*. Partial drafts and UNASSIGNED gaps block publishing. Every publish is a new
+   immutable version; *Restore to draft* brings an older version back for re-publishing.
+7. **Notifications.** On publish, teachers whose periods changed and class teachers of any changed class get
+   an in-app alert (bell icon). Each recipient also gets an outbox record (`timetable.published.notice`)
+   with delivery status `in_app: delivered` and `sms / whatsapp / email: not_configured`.
+   **SMS, WhatsApp and email are not connected in this release — nothing is sent externally**; the records
+   are kept for the planned communications module.
+
+Every export, upload (accepted or rejected), apply and publish notification is written to the school audit
+log with the user, time, base version, validation outcome and resulting draft.
+
+## Tests
+
+`backend/tests/test_tt_review_workbook.py` runs the app in-process against a throw-away database
+(`schoolos_test_review_<random>`, dropped afterwards) — it never touches the preview/production database:
+
+```
+cd backend && python -m pytest tests/test_tt_review_workbook.py -n 0 -q
+```
+
+No database migration is needed: new fields (`free_cells`, `unassigned_cells`, `import_id`) are optional and
+new collections (`timetable_imports`) and indexes are created on startup.

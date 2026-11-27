@@ -30,6 +30,7 @@ from app.models.academic import WEEKDAYS
 from app.models.timetable import GenerationRun, GeneratorSettings, TimetableSectionMeta, TimetableSlot, TimetableVersion
 from app.services import timetable_export as tx
 from app.services.audit_service import log_event
+from app.services.alert_service import create_alert
 from app.services.outbox import emit_event
 from app.services.timetable_solver import assign_rooms, diagnose, problem_hash, solve
 
@@ -387,6 +388,13 @@ async def _validate_school(db, tid: str, yid: str) -> dict:
         if meta.get("partial_draft") and any(w["code"] == "weekly_periods_mismatch" for w in r["warnings"]):
             errors.append({"level": "error", "code": "partial_unresolved",
                            "message": "Generated as a partial draft — some required periods are still missing"})
+        if meta.get("unassigned_cells"):
+            filled = {f"{x['weekday']}-{x['period_no']}" for x in await db.timetable_slots.find(
+                {"tenant_id": tid, "academic_year_id": yid, "section_id": sid}, {"weekday": 1, "period_no": 1}).to_list(500)}
+            gaps = [c for c in meta["unassigned_cells"] if c not in filled]
+            if gaps:
+                errors.append({"level": "error", "code": "unassigned_gaps",
+                               "message": f"{len(gaps)} period(s) marked UNASSIGNED ({', '.join(gaps[:6])}) — fill them or mark them FREE"})
         blocking += len(errors)
         results.append({"section_id": sid, "section_name": name, "ok": not errors, "errors": errors,
                         "warnings": r["warnings"], "slot_count": r["slot_count"], "locked": bool(meta.get("locked"))})
@@ -424,9 +432,13 @@ async def _publish_locked(db, tid: str, yid: str, payload: SchoolPublishIn, requ
     slots = await db.timetable_slots.find({"tenant_id": tid, "academic_year_id": yid, "section_id": {"$in": section_ids}}).to_list(50000)
     snap = [{k: s.get(k) for k in SLOT_FIELDS} for s in sorted(slots, key=lambda s: (s["section_id"], s["weekday"], s["period_no"]))]
     last = await db.timetable_versions.find_one({"tenant_id": tid, "academic_year_id": yid}, sort=[("version_no", -1)])
+    prev = await current_version(db, tid, yid)
+    metas = {m["section_id"]: m for m in await db.timetable_section_meta.find({"tenant_id": tid, "academic_year_id": yid, "section_id": {"$in": section_ids}}).to_list(2000)}
     now = _now()
     doc = TimetableVersion(tenant_id=tid, academic_year_id=yid, version_no=(last["version_no"] + 1) if last else 1,
                            slots=snap, section_ids=section_ids, published_by_user_id=user.get("id"),
+                           free_cells={sid: m.get("free_cells") for sid, m in metas.items() if m.get("free_cells")},
+                           unassigned_cells={sid: m.get("unassigned_cells") for sid, m in metas.items() if m.get("unassigned_cells")},
                            published_at=now, notes=payload.notes).to_mongo()
     try:
         res = await db.timetable_versions.insert_one(doc)
@@ -441,8 +453,55 @@ async def _publish_locked(db, tid: str, yid: str, payload: SchoolPublishIn, requ
                     actor=user, request=request, new_value={"version_no": doc["version_no"], "sections": len(section_ids), "slots": len(snap)})
     await emit_event(tenant_id=tid, event_type="timetable.published", dedupe_key=f"timetable.published:{res.inserted_id}",
                      payload={"academic_year_id": yid, "version_no": doc["version_no"], "sections": len(section_ids)})
+    notices = await _notify_publish(db, tid, yid, str(res.inserted_id), doc["version_no"], snap, (prev or {}).get("slots"))
+    await log_event(action="timetable.publish.notify", resource="timetable_version", resource_id=str(res.inserted_id), tenant_id=tid,
+                    actor=user, request=request, metadata=notices)
     return {"version": _out({k: v for k, v in (await db.timetable_versions.find_one({"_id": res.inserted_id})).items() if k != "slots"}),
-            "validation": v}
+            "validation": v, "notifications": notices}
+
+
+EXTERNAL_CHANNELS = ("sms", "whatsapp", "email")
+
+
+async def _notify_publish(db, tid: str, yid: str, vid: str, vno: int, new: list[dict], old: list[dict] | None) -> dict:
+    """In-app alerts to teachers/class teachers whose periods changed; outbox records for later external delivery."""
+    key = lambda s: (s["section_id"], s["weekday"], int(s["period_no"]))
+    val = lambda s: (s.get("subject_id"), s.get("teacher_user_id"), s.get("room_id"), s.get("label"))
+    nm, om = {key(s): s for s in new}, {key(s): s for s in (old or [])}
+    changed = [k for k in set(nm) | set(om) if old is None or k not in nm or k not in om or val(nm[k]) != val(om[k])]
+    secs = {str(s["_id"]): s for s in await db.academic_sections.find({"tenant_id": tid, "academic_year_id": yid}).to_list(2000)}
+    cts = {a["section_id"]: a["teacher_user_id"] for a in await db.teacher_assignments.find(
+        {"tenant_id": tid, "academic_year_id": yid, "is_class_teacher": True, "section_id": {"$ne": None}}).to_list(2000)}
+    per_user: dict[str, dict] = {}
+    for k in changed:
+        for s in (nm.get(k), om.get(k)):
+            if s and s.get("teacher_user_id"):
+                per_user.setdefault(s["teacher_user_id"], {"own": set(), "class": set()})["own"].add(k)
+        ct = (secs.get(k[0]) or {}).get("class_teacher_user_id") or cts.get(k[0])
+        if ct:
+            per_user.setdefault(ct, {"own": set(), "class": set()})["class"].add(k[0])
+    active = {str(u["_id"]) for u in await db.users.find({"tenant_id": tid, "status": "active", "_id": {"$in": [_oid(u) for u in per_user if len(u) == 24]}}, {"_id": 1}).to_list(5000)}
+    alerts = 0
+    for uid, info in sorted(per_user.items()):
+        if uid not in active:
+            continue
+        parts = []
+        if info["own"]:
+            parts.append(f"{len(info['own'])} of your periods changed")
+        if info["class"]:
+            names = ", ".join(sorted(secs[s].get("name", "") for s in info["class"] if s in secs))
+            parts.append(f"your class ({names}) timetable changed")
+        msg = f"Timetable version {vno} is published: " + "; ".join(parts) + ". Open Timetable → Daily schedule."
+        if await create_alert(title=f"Timetable v{vno} published", message=msg, level="info", tenant_id=tid, resource="timetable_version",
+                              resource_id=vid, user_id=uid, dedupe_key=f"ttpub:{vid}:{uid}"):
+            alerts += 1
+        await emit_event(tenant_id=tid, event_type="timetable.published.notice", dedupe_key=f"ttpub:{vid}:{uid}", recipients=[uid],
+                         payload={"version_no": vno, "message": msg, "own_changes": len(info["own"]), "class_sections": sorted(info["class"])},
+                         channels=["in_app", *EXTERNAL_CHANNELS],
+                         delivery={"in_app": "delivered", **{c: "not_configured" for c in EXTERNAL_CHANNELS}})
+    return {"changed_cells": len(changed), "recipients": len([u for u in per_user if u in active]), "in_app_alerts": alerts,
+            "external": {c: "not_configured" for c in EXTERNAL_CHANNELS},
+            "note": "SMS, WhatsApp and email are not connected yet — these messages are recorded as pending, not sent."}
 
 
 @router.get("/versions")
@@ -477,6 +536,9 @@ async def restore_version(vid: str, request: Request, user: dict = Depends(requi
     await db.timetable_section_meta.update_many({"tenant_id": tid, "academic_year_id": yid, "section_id": {"$in": ver["section_ids"]}}, {"$set": {
         "status": "draft", "has_unpublished_changes": True, "last_validation_ok": None, "partial_draft": False,
         "restored_from_version_id": vid, "updated_at": _now()}})
+    for sid in ver["section_ids"]:
+        await db.timetable_section_meta.update_one({"tenant_id": tid, "academic_year_id": yid, "section_id": sid}, {"$set": {
+            "free_cells": (ver.get("free_cells") or {}).get(sid, []), "unassigned_cells": (ver.get("unassigned_cells") or {}).get(sid, [])}})
     await log_event(action="timetable.version.restore", resource="timetable_version", resource_id=vid, tenant_id=tid,
                     actor=user, request=request, new_value={"version_no": ver["version_no"], "slots": len(ver["slots"])})
     return {"restored": True, "version_no": ver["version_no"], "sections": len(ver["section_ids"]), "slots": len(ver["slots"])}

@@ -50,9 +50,9 @@ export function useLookups(yearId) {
            roomName: (id) => name("rooms", id, "code") };
 }
 
-export async function downloadExport(params) {
+export async function downloadExport(params, path = "/school/timetable/export") {
   try {
-    const res = await api.get("/school/timetable/export", { params, responseType: "blob" });
+    const res = await api.get(path, { params, responseType: "blob" });
     const cd = res.headers["content-disposition"] || "";
     const fname = (cd.match(/filename="([^"]+)"/) || [])[1] || `timetable.${params.format}`;
     const url = URL.createObjectURL(res.data);

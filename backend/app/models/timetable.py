@@ -43,6 +43,8 @@ class TimetableSectionMeta(BaseDocument):
     has_unpublished_changes: bool = False
     last_validated_at: str | None = None
     last_validation_ok: bool | None = None
+    free_cells: list[str] = Field(default_factory=list)        # ["mon-3"] intentionally free periods
+    unassigned_cells: list[str] = Field(default_factory=list)  # periods explicitly marked as gaps
     notes: str | None = None
 
 
@@ -62,6 +64,7 @@ class TimetableSlot(BaseDocument):
     room_id: str | None = None               # optional (section may use its homeroom)
     label: str | None = None                 # free-text ("Assembly", "Library")
     notes: str | None = None
+    import_id: str | None = None             # set when written by an Excel review import
 
 
 class Substitution(BaseDocument):
@@ -179,6 +182,8 @@ class TimetableVersion(BaseDocument):
     published_by_user_id: str | None = None
     published_at: str | None = None
     restored_from_version_id: str | None = None
+    free_cells: dict = Field(default_factory=dict)        # {section_id: ["mon-3"]}
+    unassigned_cells: dict = Field(default_factory=dict)
     notes: str | None = None
 
 
@@ -213,4 +218,31 @@ class OutboxEvent(BaseDocument):
     dedupe_key: str
     recipients: list[str] = Field(default_factory=list)
     payload: dict = Field(default_factory=dict)
+    channels: list[str] = Field(default_factory=list)       # intended channels, e.g. in_app, sms, whatsapp, email
+    delivery: dict = Field(default_factory=dict)            # per channel: delivered | not_configured | pending
     status: str = "pending"                 # pending (no delivery channel in this release)
+
+
+class TimetableImport(BaseDocument):
+    """One uploaded review workbook: preview first, apply as draft only after explicit confirmation."""
+    tenant_id: str
+    academic_year_id: str
+    status: str = "previewed"               # previewed | applying | applied | superseded
+    file_sha256: str
+    filename: str | None = None
+    size: int = 0
+    base: dict = Field(default_factory=dict)  # {kind, version_id, version_no, fingerprint, exported_at}
+    section_ids: list[str] = Field(default_factory=list)
+    desired_slots: list[dict] = Field(default_factory=list)
+    desired_free: dict = Field(default_factory=dict)
+    desired_unassigned: dict = Field(default_factory=dict)
+    changes: list[dict] = Field(default_factory=list)
+    summary: dict = Field(default_factory=dict)
+    validation: dict = Field(default_factory=dict)
+    partial: bool = False
+    uploaded_by_user_id: str | None = None
+    uploaded_by_name: str | None = None
+    applied_by_user_id: str | None = None
+    applied_by_name: str | None = None
+    applied_at: str | None = None
+    result_fingerprint: str | None = None

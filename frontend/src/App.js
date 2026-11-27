@@ -46,6 +46,7 @@ import GeneratorPage from "@/pages/school/timetable/GeneratorPage";
 import VersionsPage from "@/pages/school/timetable/VersionsPage";
 import DailyRunsPage from "@/pages/school/timetable/DailyRunsPage";
 import TodayPage from "@/pages/school/timetable/TodayPage";
+import ReviewWorkbookPage from "@/pages/school/timetable/ReviewWorkbookPage";
 import FollowupsPage from "@/pages/school/FollowupsPage";
 import AdmissionFormConfigPage from "@/pages/school/AdmissionFormConfigPage";
 import PublicApplyPage from "@/pages/apply/PublicApplyPage";
@@ -133,6 +134,7 @@ export default function App() {
               <Route path="timetable/versions" element={<VersionsPage />} />
               <Route path="timetable/daily-runs" element={<DailyRunsPage />} />
               <Route path="timetable/today" element={<TodayPage />} />
+              <Route path="timetable/review" element={<ReviewWorkbookPage />} />
             </Route>
 
             <Route path="*" element={<Navigate to="/" replace />} />

@@ -40,7 +40,7 @@ function ExportPanel({ yearId, versions }) {
         <Select value={format} onValueChange={setFormat}><SelectTrigger data-testid="export-format"><SelectValue /></SelectTrigger>
           <SelectContent><SelectItem value="pdf">PDF (print)</SelectItem><SelectItem value="xlsx">Excel (review)</SelectItem><SelectItem value="csv">CSV (data)</SelectItem></SelectContent></Select>
         <Select value={view} onValueChange={setView}><SelectTrigger data-testid="export-view"><SelectValue /></SelectTrigger>
-          <SelectContent><SelectItem value="section">By class / section</SelectItem><SelectItem value="teacher">By teacher</SelectItem></SelectContent></Select>
+          <SelectContent><SelectItem value="section">By class / section</SelectItem><SelectItem value="teacher">By teacher</SelectItem><SelectItem value="day">Day-wise matrix (all classes)</SelectItem></SelectContent></Select>
         <Select value={source} onValueChange={setSource}><SelectTrigger data-testid="export-source"><SelectValue /></SelectTrigger>
           <SelectContent>
             <SelectItem value="current">Current published</SelectItem>
@@ -48,7 +48,9 @@ function ExportPanel({ yearId, versions }) {
             {versions.map((v) => <SelectItem key={v.id} value={v.id}>Version {v.version_no}</SelectItem>)}
           </SelectContent></Select>
       </div>
-      <Button onClick={() => downloadExport({ academic_year_id: yearId, format, view, source })} disabled={!yearId} data-testid="btn-export-download">
+      <Button onClick={() => (view === "day"
+        ? (format === "csv" ? toast.error("Day-wise matrix is available as PDF or Excel") : downloadExport({ academic_year_id: yearId, source }, format === "pdf" ? "/school/timetable/day-pdf" : "/school/timetable/review-workbook"))
+        : downloadExport({ academic_year_id: yearId, format, view, source }))} disabled={!yearId} data-testid="btn-export-download">
         <DownloadSimple size={14} className="mr-1" />Download
       </Button>
     </section>
@@ -61,6 +63,7 @@ export default function VersionsPage() {
   const [validation, setValidation] = useState(null);
   const [notes, setNotes] = useState("");
   const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState(null);
   const load = useCallback(async () => {
     if (!yearId) return;
     try { const { data } = await api.get("/school/timetable/versions", { params: { academic_year_id: yearId } }); setVersions(data); }
@@ -75,7 +78,9 @@ export default function VersionsPage() {
     try {
       setBusy(true);
       const { data } = await api.post("/school/timetable/school/publish", { academic_year_id: yearId, notes: notes || null });
-      toast.success(`Version ${data.version.version_no} published`); setNotes(""); setValidation(data.validation); load();
+      const n = data.notifications || {};
+      toast.success(`Version ${data.version.version_no} published — ${n.in_app_alerts ?? 0} in-app alert(s) sent`);
+      setNotice(n); setNotes(""); setValidation(data.validation); load();
     } catch (e) { toast.error(formatApiError(e)); validate(); } finally { setBusy(false); }
   };
   const restore = async (v) => {
@@ -104,6 +109,12 @@ export default function VersionsPage() {
             <Button onClick={publish} disabled={!yearId || busy} data-testid="btn-publish-school"><RocketLaunch size={14} className="mr-1" />Publish whole school</Button>
           </div>
           <Validation v={validation} />
+          {notice && (
+            <div className="border border-[var(--tinted-grey-200)] p-3 text-xs space-y-1" data-testid="publish-notice-summary">
+              <div><b>{notice.in_app_alerts}</b> in-app alert(s) to {notice.recipients} teacher(s)/class teacher(s) whose periods changed ({notice.changed_cells} changed cells).</div>
+              <div className="text-amber-800" data-testid="publish-external-note">{notice.note}</div>
+            </div>
+          )}
         </section>
         <ExportPanel yearId={yearId} versions={versions} />
       </div>

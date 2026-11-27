@@ -74,6 +74,65 @@ def build_xlsx(meta: dict, grids: list[dict], rows: list[dict]) -> bytes:
     return out.getvalue()
 
 
+def build_day_pdf(meta: dict, days: list[str], periods: list[dict], sections: list[dict], cells: dict,
+                  colours: dict, legend: list[dict], per_page: int = 7) -> bytes:
+    """Day-wise matrix: periods down, sections across, cells tinted by teacher colour."""
+    from reportlab.lib.pagesizes import A3
+    out = io.BytesIO()
+    doc = SimpleDocTemplate(out, pagesize=landscape(A3), leftMargin=10 * mm, rightMargin=10 * mm,
+                            topMargin=10 * mm, bottomMargin=10 * mm, title=f"Day-wise timetable — {meta['school']}")
+    ss = getSampleStyleSheet()
+    cell_style = ss["BodyText"].clone("dcell", fontSize=7.5, leading=9)
+    head_style = ss["BodyText"].clone("dhead", fontSize=8, leading=10, textColor=colors.white)
+    story, first = [], True
+    for day in days:
+        for start in range(0, max(1, len(sections)), per_page):
+            chunk = sections[start:start + per_page]
+            if not first:
+                story.append(PageBreak())
+            first = False
+            part = f" (sections {start + 1}–{start + len(chunk)} of {len(sections)})" if len(sections) > per_page else ""
+            story.append(Paragraph(f"<b>{meta['school']}</b> — {DAY_LABELS.get(day, day)}{part}", ss["Heading2"]))
+            story.append(Paragraph(f"Academic year {meta['academic_year']} | {meta['version']} | <b>{meta['status'].upper()}</b> | Generated {meta['generated_at']}", ss["BodyText"]))
+            story.append(Spacer(1, 3 * mm))
+            data = [[Paragraph("Period", head_style)] + [Paragraph(s["name"], head_style) for s in chunk]]
+            style = [("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1F2937")),
+                     ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#9CA3AF")), ("VALIGN", (0, 0), (-1, -1), "TOP")]
+            for ri, p in enumerate(periods, start=1):
+                row = [Paragraph(p["header"].replace("\n", "<br/>"), cell_style)]
+                for ci, s in enumerate(chunk, start=1):
+                    sp = s["periods"].get(p["period_no"])
+                    c = cells.get((s["id"], day, p["period_no"]))
+                    if sp is None:
+                        txt = "—"
+                    elif sp.get("is_break"):
+                        txt = "Break"; style.append(("BACKGROUND", (ci, ri), (ci, ri), colors.HexColor("#E5E7EB")))
+                    elif c:
+                        txt = c["text"]
+                        if colours.get(c["teacher_user_id"]):
+                            style.append(("BACKGROUND", (ci, ri), (ci, ri), colors.HexColor("#" + colours[c["teacher_user_id"]])))
+                    else:
+                        txt = c_free = "Free" if (s["id"], day, p["period_no"]) in cells.get("_free", set()) else "UNASSIGNED"
+                        if c_free == "UNASSIGNED":
+                            style.append(("BACKGROUND", (ci, ri), (ci, ri), colors.HexColor("#FCD34D")))
+                    row.append(Paragraph(txt.replace("\n", "<br/>"), cell_style))
+                data.append(row)
+            avail = landscape(A3)[0] - 20 * mm
+            widths = [24 * mm] + [(avail - 24 * mm) / max(1, len(chunk))] * len(chunk)
+            t = Table(data, colWidths=widths, repeatRows=1)
+            t.setStyle(TableStyle(style))
+            story.append(t)
+    if legend:
+        story.append(PageBreak())
+        story.append(Paragraph("Teacher colours", ss["Heading2"]))
+        lt = Table([[l["name"], ""] for l in legend], colWidths=[80 * mm, 20 * mm])
+        lt.setStyle(TableStyle([("BACKGROUND", (1, i), (1, i), colors.HexColor("#" + l["colour"])) for i, l in enumerate(legend)]
+                               + [("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#9CA3AF"))]))
+        story.append(lt)
+    doc.build(story)
+    return out.getvalue()
+
+
 def build_pdf(meta: dict, grids: list[dict]) -> bytes:
     out = io.BytesIO()
     doc = SimpleDocTemplate(out, pagesize=landscape(A4), leftMargin=12 * mm, rightMargin=12 * mm,
