@@ -309,6 +309,16 @@ User choices: build order generator → versions/exports → daily runs → dail
 - Frontend: `/school/timetable/generate`, `/versions`, `/daily-runs`, `/today`, Proxy rules (approval mode, auto-run, timezone), AlertsBell. Admin-only nav links are permission-gated.
 - Tests: `tests/test_whole_school_tt_proxy.py` (17) + `_edge.py` (9) + regression timetable suites green; testing agent iteration 20. Test tenants from 2026-11-18 deleted; umv-hajipur untouched.
 
+## Implemented (2026-11-27) — Whole-school day-wise Excel review & re-upload
+User choices: edit via dropdown in each cell; alerts to teachers + class teachers whose periods changed (class teacher alerted for any change in their section); blank = unchanged; FREE/UNASSIGNED explicit; stale workbooks rejected; external channels logged only.
+- `services/timetable_workbook.py`: build/parse signed review workbook (day sheets: periods × class-sections, per-cell dropdowns from `_options`, teacher colours via conditional formatting, BREAK/— locked, frozen headers; About/Teachers/Lessons(filter) sheets; veryHidden `_meta` (HMAC-signed with key derived from JWT_SECRET), `_codes`, `_options`). Implicit empty cells export as FREE; UNASSIGNED only when explicitly marked.
+- `api/v1/timetable_review_routes.py`: `GET /school/timetable/review-workbook` (timetable.manage; source draft|current|<version>), `GET /day-pdf` (timetable.view; colour-coded day matrix, A3 landscape), `POST /review-workbook/upload` (xlsx ≤5 MB, zip-bomb guard, signature/school/year/base checks, stale = draft fingerprint changed or a newer version published; diff + full-school validation; stored in `timetable_imports`, duplicate bytes reuse the preview), `GET imports`, `POST imports/{id}/apply` (confirm + accept_partial, year lock, idempotent, tagged writes for crash-safe re-apply, only changed sections rewritten, other previews superseded).
+- Section meta `free_cells`/`unassigned_cells`; versions snapshot them; restore restores them; UNASSIGNED gaps block whole-school publish (`unassigned_gaps`).
+- Publish → `_notify_publish`: targeted in-app alerts + `timetable.published.notice` outbox records (in_app delivered; sms/whatsapp/email `not_configured`). Response includes notification summary shown on Publish & versions.
+- Audit: timetable.review.export, timetable.import.upload/rejected/apply, timetable.publish.notify.
+- Frontend: `/school/timetable/review` (ReviewWorkbookPage + ReviewPreview), Day-wise matrix option in Download panel, publish notification summary. README documents the workflow.
+- Tests: `tests/test_tt_review_workbook.py` (12) + `_edge.py` (12) run in-process on a throw-away DB (each file in its own pytest command); regressions 66 passed. Testing agent iteration 21. Test schools from 2026-11-18..27 deleted; umv-hajipur untouched. No migration needed.
+
 ## Backlog
 - P1: Prompt 8 Fees & Billing (will replace manual fee-received marking with real receipts).
 - P1: Platform audit-log `action` filter plus showing the `reason` (from earlier).

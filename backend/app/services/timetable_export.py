@@ -112,8 +112,9 @@ def build_day_pdf(meta: dict, days: list[str], periods: list[dict], sections: li
                         if colours.get(c["teacher_user_id"]):
                             style.append(("BACKGROUND", (ci, ri), (ci, ri), colors.HexColor("#" + colours[c["teacher_user_id"]])))
                     else:
-                        txt = c_free = "Free" if (s["id"], day, p["period_no"]) in cells.get("_free", set()) else "UNASSIGNED"
-                        if c_free == "UNASSIGNED":
+                        unassigned = (s["id"], day, p["period_no"]) in cells.get("_un", set())
+                        txt = "UNASSIGNED" if unassigned else "Free"
+                        if unassigned:
                             style.append(("BACKGROUND", (ci, ri), (ci, ri), colors.HexColor("#FCD34D")))
                     row.append(Paragraph(txt.replace("\n", "<br/>"), cell_style))
                 data.append(row)

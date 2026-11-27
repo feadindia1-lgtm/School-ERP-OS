@@ -1,0 +1,43 @@
+{
+  "summary": "Tested the whole-school day-wise Excel review and re-upload feature, backend and frontend. Backend: test_tt_review_workbook.py passed 12/12 and the proxy regression suites passed 26/26. I added test_tt_review_workbook_edge.py, which runs the app in-process on a throw-away DB that is dropped afterwards. Its 12 new cases all pass: a publish with no changes alerts nobody; a draft workbook exported before a publish is rejected as stale; uploading the same bytes twice returns the same import id; copied_from_other_section warning; BREAK cell overwritten with a lesson gives a lesson_in_break error and apply is blocked; room_clash error; section_locked error and apply blocked; wrong_year; a second preview becomes superseded once another upload is applied; an UNASSIGNED mark makes the upload partial, validate reports unassigned_gaps and publish returns 409; restoring v1 then exporting, uploading and applying works, a v1-based workbook is rejected as stale, and the republish has 0 changed cells; unknown import or version id returns 404. Frontend, on the preview school (own-e21e69): download the xlsx and the day-wise PDF; the source select lists the draft and versions. Uploading a workbook with one lesson set to FREE shows PARTIAL timetable, 1 removed and a weekly-shortfall warning; the change filters work; Apply stays disabled until both checkboxes are ticked; applying shows review-applied. The link to Publish & versions works, and validate shows the blocking partial error. Uploading a workbook that puts the lesson back shows Valid, 1 added and no partial checkbox. Apply, then publish v3 gives '0 in-app alerts (0 changed cells)', which is correct because v3 is identical to v2. The 'SMS, WhatsApp and email are not connected' note is shown. The Export panel's Day-wise matrix downloads as PDF (6 pages, teacher colours, BREAK and UNASSIGNED labels) and as Excel. Stale workbook upload in the UI shows a clear stale toast and no preview; a .csv upload shows 'Only .xlsx'. Via API: swapping two lessons, applying and publishing v4 gave 2 changed cells and 2 alerts (no class teachers are set up in this school). Outbox records show in_app=delivered and sms/whatsapp/email=not_configured with status pending. Teacher t1 has no Excel review or Publish nav links, gets the 'Timetable v4 published: 2 of your periods changed' alert, and can download the day PDF; the upload API returns 403. Mobile at 390px has no horizontal overflow and the layout stacks correctly. Workbook checked with openpyxl: _meta, _codes and _options are veryHidden; freeze panes at C5; data validations and conditional formats are present; the header line has school, year, version, status and timestamp; the Lessons sheet has an autofilter.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "GET /api/v1/school/timetable/review-workbook", "issue": "Teachers (timetable.view) can download the editable review workbook. They cannot upload it, so this is safe, but the brief describes export as an in-charge action. Consider timetable.manage, or confirm this is intended."},
+      {"endpoint": "review export / validate", "issue": "Periods the generator left empty (no lesson, not marked FREE) are exported as 'UNASSIGNED' in the xlsx and PDF but are not stored as unassigned gaps, so publish is allowed. An UNASSIGNED that a user picks explicitly does block publish. The same label means two different things; consider exporting implicit empties as FREE, or as a distinct label."},
+      {"endpoint": "POST /school/timetable/school/validate (_validate_section)", "issue": "The 'N teaching period(s) have nothing scheduled' warning also counts cells explicitly marked FREE. It should exclude free_cells."},
+      {"endpoint": "validate_school (review)", "issue": "ctx.users only loads teacher and class_teacher roles. If a teacher's role is later changed, their slots report 'teacher no longer exists' (invalid_teacher), which is misleading."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "App.js route timetable/review", "issue": "The route has no permission guard. A teacher can open /school/timetable/review directly and sees the upload button, though the API correctly returns 403.", "selector": "[data-testid='review-workbook-page']", "priority": "LOW"},
+      {"component": "SchoolConsolePage (teacher dashboard)", "issue": "Teacher login shows the toast 'Missing permission(s): audit.view.school', because the page calls /school/audit-logs without checking permission. This was there before this feature.", "selector": "sonner toast", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "School shell", "issues": ["The sidebar scrolls with the whole page instead of staying sticky. Clicking the alerts bell or reacting to a toast scrolls the main content out of view, leaving a blank viewport."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_tt_review_workbook.py", "/app/backend/tests/test_tt_review_workbook_edge.py", "/app/backend/tests/tools_review_wb.py", "/app/test_reports/pytest/iter21_review.xml", "/app/test_reports/pytest/iter21_review_edge.xml"],
+  "action_items": [
+    "(Low) Gate the /school/timetable/review route in the frontend on timetable.manage.",
+    "(Low) Decide whether teachers may export the review workbook; if not, require timetable.manage on GET review-workbook.",
+    "(Low) Make empty-cell semantics consistent: implicit empties should not be labelled UNASSIGNED if they don't block publish, or store them as FREE.",
+    "(Low) Exclude FREE-marked cells from the 'nothing scheduled' warning.",
+    "(Low) Only call /school/audit-logs on the dashboard when the user has audit.view.school."
+  ],
+  "critical_code_review_comments": [
+    "apply_import inserts the new slots, then deletes the old ones per section, under _YearLock with an 'applying' status and resume. That is reasonable without transactions; a crash mid-apply is resumed by applying again.",
+    "_check_fresh compares the published_at ISO string with exported_at_utc as strings. This is OK because both come from datetime.isoformat() in UTC; keep those formats identical.",
+    "A new preview is flagged partial if any section in the school has a weekly shortfall, including shortfalls that existed before the upload. This is fine, but the partial consent text could say which sections are affected.",
+    "Response access-control-allow-origin is '*' from ingress while cookies are SameSite=None. Check the backend CORS uses explicit origins with credentials."
+  ],
+  "updated_files": ["/app/backend/tests/test_tt_review_workbook_edge.py", "/app/backend/tests/tools_review_wb.py"],
+  "success_rate": {"backend": "100% (24/24 review tests + 26/26 regression)", "frontend": "~95% (all requested flows pass; minor gating/UX notes)"},
+  "seed_data_creation": "No new schools on the preview DB. On the existing TEST school own-e21e69 (year WGe21e69) I added imports wb_free.xlsx, wb_refill.xlsx and TEST_swap.xlsx, and published v3 (no changes) and v4. v4 swaps Class 6-A Monday P1 English and P4 Maths. Isolated test DBs schoolos_test_review_* and schoolos_test_review_edge_* are dropped after each run (verified none left).",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run the review suites with -n 0: tests/test_tt_review_workbook.py and tests/test_tt_review_workbook_edge.py (isolated DB, in-process TestClient). tests/tools_review_wb.py {state|free|refill|swap|publish} crafts workbooks against the preview school own-e21e69 (it is not a pytest test). The preview school is now at v4 published, and its draft equals v4. No class teachers are set on its sections, so class-teacher alerts were only verified in the isolated suite.",
+  "test_credentials": "own-e21e69@wga.example.com / SchoolOwner@123; t1..t5-e21e69@wga.example.com / Teacher@123"
+}

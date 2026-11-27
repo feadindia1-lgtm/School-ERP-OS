@@ -136,7 +136,7 @@ def build(ctx: dict, secret: str) -> bytes:
                     c.value = BREAK; c.fill = break_fill; c.font = Font(italic=True, color="6B7280"); continue
                 o = ctx["cells"].get((sec["id"], day, p["period_no"]))
                 cell_key = f"{day}-{p['period_no']}"
-                c.value = option_label(o) if o else (FREE if cell_key in ctx["free"].get(sec["id"], set()) else UNASSIGNED)
+                c.value = option_label(o) if o else (UNASSIGNED if cell_key in ctx["unassigned"].get(sec["id"], set()) else FREE)
                 c.protection = Protection(locked=False)
                 dv = DataValidation(type="list", formula1=ranges[sec["id"]], allow_blank=True, showErrorMessage=True,
                                     errorTitle="Pick from the list", error="Choose a lesson, FREE or UNASSIGNED from the dropdown.")

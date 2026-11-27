@@ -57,7 +57,7 @@ async def school_ctx(db, tid: str, yid: str) -> dict:
         sections.append({"id": sid, "class_id": s["class_id"], "name": f"{classes.get(s['class_id'], {}).get('name', '?')} - {s.get('name')}",
                          "room_id": s.get("room_id"), "class_teacher_user_id": s.get("class_teacher_user_id"),
                          "bell_id": str(bell["_id"]) if bell else None, "periods": periods, "locked": bool((metas.get(sid) or {}).get("locked"))})
-    users = {str(u["_id"]): u for u in await db.users.find({"tenant_id": tid, "role": {"$in": ["teacher", "class_teacher"]}}, {"password_hash": 0}).to_list(5000)}
+    users = {str(u["_id"]): u for u in await db.users.find({"tenant_id": tid}, {"password_hash": 0}).to_list(10000)}
     emps = {e["user_id"]: e for e in await db.employees.find({"tenant_id": tid, "user_id": {"$ne": None}}).to_list(5000)}
     return {
         "tenant": tenant, "year": year, "days": days, "sections": sections, "sec": {s["id"]: s for s in sections}, "metas": metas,
@@ -85,7 +85,8 @@ def _period_rows(ctx: dict) -> list[dict]:
 
 
 def _teachers(ctx: dict) -> list[dict]:
-    ts = sorted(ctx["users"].values(), key=lambda u: ((u.get("full_name") or "").lower(), str(u["_id"])))
+    ts = sorted((u for u in ctx["users"].values() if u.get("role") in ("teacher", "class_teacher")),
+                key=lambda u: ((u.get("full_name") or "").lower(), str(u["_id"])))
     cols = twb.teacher_colours([str(u["_id"]) for u in ts])
     return [{"id": str(u["_id"]), "name": u.get("full_name") or u.get("email"), "tcode": f"T{i + 1:02d}", "colour": cols[str(u["_id"])]}
             for i, u in enumerate(ts)]
@@ -157,7 +158,7 @@ def _stamp(ctx: dict) -> str:
 # ---------------- export ----------------
 @router.get("/review-workbook")
 async def export_review_workbook(academic_year_id: str, request: Request, source: str = "draft",
-                                 user: dict = Depends(require_permission(P_TIMETABLE_VIEW))):
+                                 user: dict = Depends(require_permission(P_TIMETABLE_MANAGE))):
     db = get_db(); tid = user["tenant_id"]; yid = academic_year_id
     ctx = await school_ctx(db, tid, yid)
     base = await _base(db, tid, yid, source)
@@ -188,7 +189,7 @@ async def export_day_pdf(academic_year_id: str, source: str = "current", user: d
     ctx = await school_ctx(db, tid, yid)
     base = await _base(db, tid, yid, source)
     teachers = _teachers(ctx); colours = {t["id"]: t["colour"] for t in teachers}; tname = {t["id"]: t["name"] for t in teachers}
-    cells: dict = {"_free": {(sid, c.split("-")[0], int(c.split("-")[1])) for sid, cs in base["free"].items() for c in cs}}
+    cells: dict = {"_un": {(sid, c.split("-")[0], int(c.split("-")[1])) for sid, cs in base["unassigned"].items() for c in cs}}
     for s in base["slots"]:
         subj = ctx["subjects"].get(s.get("subject_id") or "", {}).get("name") or s.get("label") or ""
         room = ctx["rooms"].get(s.get("room_id") or "", {})
@@ -207,7 +208,7 @@ async def export_day_pdf(academic_year_id: str, source: str = "current", user: d
 # ---------------- validation ----------------
 def _cell_txt(ctx: dict, sl: dict | None, marker: str | None = None) -> str:
     if not sl:
-        return marker or "UNASSIGNED"
+        return marker or "FREE"
     subj = ctx["subjects"].get(sl.get("subject_id") or "", {}).get("name") or sl.get("label") or "Lesson"
     t = ctx["users"].get(sl.get("teacher_user_id") or "", {}).get("full_name") or "No teacher"
     r = ctx["rooms"].get(sl.get("room_id") or "", {})
@@ -407,7 +408,7 @@ async def upload_review_workbook(academic_year_id: str, request: Request, file: 
             parse_errors.append({"code": "unknown_value", "message": f"{twb.DAY_NAMES[day]} P{pno} · {sec['name']}: '{raw[:60]}' is not one of the dropdown values — pick a lesson, FREE or UNASSIGNED", **loc})
             continue
         before = base_cells.get((sid, day, pno))
-        before_mark = "FREE" if ck in d_free[sid] else "UNASSIGNED"
+        before_mark = "UNASSIGNED" if ck in d_un[sid] else "FREE"
         if kind == "lesson":
             new = {"section_id": sid, "class_id": sec["class_id"], "weekday": day, "period_no": pno, "bell_schedule_id": (before or {}).get("bell_schedule_id") or sec["bell_id"],
                    "subject_id": lesson["subject_id"], "teacher_user_id": lesson["teacher_user_id"], "room_id": lesson["room_id"], "label": lesson.get("label")}

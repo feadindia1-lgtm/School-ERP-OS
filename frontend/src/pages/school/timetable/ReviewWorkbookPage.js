@@ -7,8 +7,17 @@ import { DownloadSimple, UploadSimple, FilePdf, CircleNotch } from "@phosphor-ic
 import { useYearPicker } from "./_shared";
 import { downloadExport } from "./genShared";
 import { ReviewPreview } from "./ReviewPreview";
+import { useAuth } from "@/context/AuthContext";
 
 export default function ReviewWorkbookPage() {
+  const { user } = useAuth();
+  if (!user?.permissions?.includes("timetable.manage")) {
+    return <div className="border border-dashed border-[var(--tinted-grey-300)] p-8 text-sm" data-testid="review-no-permission">Excel review is for timetable in-charges. Ask an administrator for timetable management access.</div>;
+  }
+  return <ReviewWorkbook />;
+}
+
+function ReviewWorkbook() {
   const { years, yearId, setYearId } = useYearPicker();
   const [versions, setVersions] = useState([]);
   const [source, setSource] = useState("draft");

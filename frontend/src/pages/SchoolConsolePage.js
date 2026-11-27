@@ -60,7 +60,7 @@ export default function SchoolConsolePage() {
       const [s, u, l, r] = await Promise.all([
         api.get("/school/"),
         api.get("/school/users"),
-        api.get("/school/audit-logs?limit=50"),
+        api.get("/school/audit-logs?limit=50").catch(() => ({ data: [] })),
         api.get("/school/rbac"),
       ]);
       setSchool(s.data); setUsers(u.data); setLogs(l.data); setRbac(r.data);

@@ -57,7 +57,10 @@ log with the user, time, base version, validation outcome and resulting draft.
 
 ```
 cd backend && python -m pytest tests/test_tt_review_workbook.py -n 0 -q
+cd backend && python -m pytest tests/test_tt_review_workbook_edge.py -n 0 -q
 ```
+
+Run each isolated-DB file in its own pytest command (each binds the app to its own throw-away database at import).
 
 No database migration is needed: new fields (`free_cells`, `unassigned_cells`, `import_id`) are optional and
 new collections (`timetable_imports`) and indexes are created on startup.

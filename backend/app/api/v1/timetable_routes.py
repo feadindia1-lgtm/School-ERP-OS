@@ -299,7 +299,8 @@ async def _validate_section(db, tid: str, yid: str, section_id: str) -> dict:
             issues.append(_issue("error", "room_double_book", f"{where}: room is also booked by another section", **cell))
     teaching = [p for p in periods.values() if not p.get("is_break")]
     filled = {(s["weekday"], s["period_no"]) for s in slots}
-    empty = sum(1 for wd in working for p in teaching if (wd, int(p["period_no"])) not in filled)
+    free_marked = set((meta or {}).get("free_cells") or [])
+    empty = sum(1 for wd in working for p in teaching if (wd, int(p["period_no"])) not in filled and f"{wd}-{int(p['period_no'])}" not in free_marked)
     if empty:
         issues.append(_issue("warning", "empty_cells", f"{empty} teaching period(s) have nothing scheduled"))
     # Weekly-load check against TeacherAssignment.weekly_periods
