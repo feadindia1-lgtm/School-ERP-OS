@@ -7,6 +7,7 @@
   POST /school/timetable/review-workbook/imports/{id}/apply   (explicit confirm -> DRAFT only)
 """
 import hashlib
+import json
 import os
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
@@ -23,6 +24,7 @@ from app.core.deps import require_permission
 from app.core.permissions import P_TIMETABLE_MANAGE, P_TIMETABLE_VIEW
 from app.models.academic import WEEKDAYS
 from app.models.timetable import TimetableImport, TimetableSectionMeta, TimetableSlot
+from app.services import half_day as hd
 from app.services import timetable_workbook as twb
 from app.services.audit_service import log_event
 from app.services.timetable_export import build_day_pdf
@@ -61,7 +63,7 @@ async def school_ctx(db, tid: str, yid: str) -> dict:
     emps = {e["user_id"]: e for e in await db.employees.find({"tenant_id": tid, "user_id": {"$ne": None}}).to_list(5000)}
     return {
         "tenant": tenant, "year": year, "days": days, "sections": sections, "sec": {s["id"]: s for s in sections}, "metas": metas,
-        "users": users, "emps": emps,
+        "users": users, "emps": emps, "cutoffs": hd.cutoffs(pol), "half_missing": hd.missing(pol),
         "subjects": {str(s["_id"]): s for s in await db.subjects.find({"tenant_id": tid}).to_list(5000)},
         "rooms": {str(r["_id"]): r for r in await db.rooms.find({"tenant_id": tid}).to_list(5000)},
         "assigns": sorted(await db.teacher_assignments.find({"tenant_id": tid, "academic_year_id": yid}).to_list(10000), key=lambda a: str(a["_id"])),
@@ -169,13 +171,14 @@ async def export_review_workbook(academic_year_id: str, request: Request, source
     meta = {"tenant_id": tid, "school_slug": ctx["tenant"].get("slug", ""), "academic_year_id": yid,
             "base_kind": base["kind"], "base_version_id": base["version_id"], "base_version_no": base["version_no"],
             "base_fingerprint": twb.fingerprint(base["slots"], base["free"], base["unassigned"]),
+            "half_day_cutoffs": _half_sig(ctx["cutoffs"], ctx["half_missing"]),
             "exported_at_utc": datetime.now(timezone.utc).isoformat(), "exported_by_user_id": user.get("id") or ""}
     data = twb.build({
         "school": ctx["tenant"].get("name", "School"), "academic_year": ctx["year"].get("name"), "version_label": base["label"],
         "status": base["status"], "exported_at": _stamp(ctx), "exported_by": user.get("full_name") or user.get("email"),
         "meta": meta, "days": ctx["days"], "periods": _period_rows(ctx), "sections": ctx["sections"], "cells": cells,
         "free": {k: set(v) for k, v in base["free"].items()}, "unassigned": {k: set(v) for k, v in base["unassigned"].items()},
-        "options": options, "teachers": teachers}, _secret())
+        "options": options, "teachers": teachers, "cutoffs": ctx["cutoffs"], "half_missing": ctx["half_missing"]}, _secret())
     await log_event(action="timetable.review.export", resource="timetable", resource_id=yid, tenant_id=tid, actor=user, request=request,
                     metadata={"base_kind": base["kind"], "base_version_no": base["version_no"], "fingerprint": meta["base_fingerprint"]})
     fname = f"timetable-review-{ctx['tenant'].get('slug', 'school')}-{ctx['year'].get('name', '')}-{base['kind']}{base['version_no']}.xlsx".replace("/", "-")
@@ -200,7 +203,8 @@ async def export_day_pdf(academic_year_id: str, source: str = "current", user: d
     meta = {"school": ctx["tenant"].get("name", "School"), "academic_year": ctx["year"].get("name"), "version": base["label"],
             "status": base["status"], "generated_at": _stamp(ctx)}
     used = {s.get("teacher_user_id") for s in base["slots"]}
-    pdf = build_day_pdf(meta, ctx["days"], periods, ctx["sections"], cells, colours, [t for t in teachers if t["id"] in used])
+    pdf = build_day_pdf(meta, ctx["days"], periods, ctx["sections"], cells, colours, [t for t in teachers if t["id"] in used],
+                        cutoffs=ctx["cutoffs"], half_missing=ctx["half_missing"])
     fname = f"timetable-daywise-{ctx['tenant'].get('slug', 'school')}-{ctx['year'].get('name', '')}-{base['kind']}{base['version_no']}.pdf".replace("/", "-")
     return Response(pdf, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{fname}"'})
 
@@ -245,6 +249,10 @@ def validate_school(ctx: dict, slots: list[dict], unassigned: dict) -> dict:
             add(errors, "period_not_in_bell", f"{loc}: period is not in this class's bell schedule", sl)
         elif p.get("is_break"):
             add(errors, "lesson_in_break", f"{loc}: lesson placed in a break", sl)
+        if sl["weekday"] in ctx["half_missing"]:
+            add(errors, "half_day_not_configured", f"{loc}: {hd.missing_message([sl['weekday']])}", sl)
+        elif hd.closed(ctx["cutoffs"], sl["weekday"], pno):
+            add(errors, "after_half_day_cutoff", f"{loc}: {w['day_name']} is a half-day ending after period {ctx['cutoffs'][sl['weekday']]} — remove this lesson", sl)
         tu = sl.get("teacher_user_id")
         if sl.get("subject_id") and sl["subject_id"] not in ctx["subjects"]:
             add(errors, "invalid_subject", f"{loc}: subject no longer exists", sl)
@@ -330,7 +338,14 @@ def validate_school(ctx: dict, slots: list[dict], unassigned: dict) -> dict:
 
 
 # ---------------- upload ----------------
+def _half_sig(cut: dict, missing: list[str]) -> str:
+    return json.dumps({"cutoffs": cut, "missing": sorted(missing)}, sort_keys=True)
+
+
 async def _check_fresh(db, tid: str, yid: str, base: dict) -> None:
+    pol = await _get_working_policy(db, tid, yid)
+    if base.get("half_day_cutoffs", _half_sig({}, [])) != _half_sig(hd.cutoffs(pol), hd.missing(pol)):
+        _err(409, "stale_workbook", "The school's half-day settings changed since this workbook was exported. Download a fresh workbook.")
     slots, free, un = await draft_state(db, tid, yid)
     if twb.fingerprint(slots, free, un) != base["fingerprint"]:
         _err(409, "stale_workbook", "The timetable has been edited since this workbook was exported (Master Grid, generator or another upload). Download a fresh workbook and re-apply your changes.")
@@ -367,7 +382,8 @@ async def upload_review_workbook(academic_year_id: str, request: Request, file: 
     if meta.get("academic_year_id") != yid:
         await _reject(user, request, yid, "wrong_year", "This workbook is for a different academic year than the one selected")
     base = {"kind": meta["base_kind"], "version_id": meta["base_version_id"], "version_no": meta["base_version_no"],
-            "fingerprint": meta["base_fingerprint"], "exported_at": meta["exported_at_utc"], "exported_by_user_id": meta.get("exported_by_user_id")}
+            "fingerprint": meta["base_fingerprint"], "exported_at": meta["exported_at_utc"], "exported_by_user_id": meta.get("exported_by_user_id"),
+            "half_day_cutoffs": meta.get("half_day_cutoffs") or _half_sig({}, [])}
     try:
         await _check_fresh(db, tid, yid, base)
     except HTTPException as e:
@@ -394,6 +410,19 @@ async def upload_review_workbook(academic_year_id: str, request: Request, file: 
         kind, lesson = twb.interpret(raw, sid, parsed["codes"])
         loc = {"day": day, "day_name": twb.DAY_NAMES[day], "period_no": pno, "section_id": sid, "section_name": sec["name"], "cell": ref}
         teaching = bp is not None and not bp.get("is_break")
+        after_cut = teaching and hd.closed(ctx["cutoffs"], day, pno)
+        if after_cut:
+            if kind not in ("blank", "closed"):
+                parse_errors.append({"code": "after_half_day_cutoff", "message": f"{twb.DAY_NAMES[day]} P{pno} · {sec['name']}: {twb.DAY_NAMES[day]} is a half-day ending after period {ctx['cutoffs'][day]} — this cell must stay {twb.CLOSED}", **loc})
+            elif (sid, day, pno) in base_cells:
+                before = desired.pop((sid, day, pno))
+                d_free[sid].discard(ck); d_un[sid].discard(ck)
+                changes.append({"type": "removed", **loc, "before": _cell_txt(ctx, before), "after": twb.CLOSED,
+                                "note": "Lesson after the half-day cutoff is removed"})
+            continue
+        if kind == "closed":
+            parse_errors.append({"code": "unknown_value", "message": f"{twb.DAY_NAMES[day]} P{pno} · {sec['name']}: '{raw}' is only valid after a half-day cutoff — pick from the dropdown", **loc})
+            continue
         if kind == "blank":
             if teaching: blanks += 1
             continue

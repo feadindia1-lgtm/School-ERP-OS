@@ -27,6 +27,7 @@ from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 from app.api.v1.timetable_gen_routes import current_version, published_slots
+from app.services import half_day as hd
 from app.api.v1.timetable_routes import _get_proxy_config, _get_working_policy, _oid, _out, _rank_candidates, _weekday_of
 from app.core.db import get_db
 from app.core.deps import get_current_user, require_permission
@@ -670,7 +671,9 @@ async def daily_schedule(date: str, academic_year_id: str, section_id: str | Non
                          "subject_id": sub.get("subject_id"), "teacher_user_id": sub.get("original_teacher_user_id")}, "proxy_duty")
                 rows.append(r)
     rows.sort(key=lambda r: (r["period_no"], r["section_name"] or ""))
+    pol = await _get_working_policy(db, tid, yid)
     return {"date": date, "weekday": wd, "non_working_reason": reason, "version_no": ver["version_no"] if ver else None,
+            "half_day_last_period": hd.cutoffs(pol).get(wd), "half_day_not_configured": wd in hd.missing(pol),
             "source": "published_version" if ver else "live_timetable",
             "run": {"id": str(run["_id"]), "status": run["status"], "applied_at": run.get("applied_at")} if run else None,
             "rows": rows}

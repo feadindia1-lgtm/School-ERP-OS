@@ -19,7 +19,7 @@ from openpyxl.worksheet.datavalidation import DataValidation
 
 FORMAT = "schoolos.timetable-review"
 FORMAT_VERSION = "1"
-FREE, UNASSIGNED, BREAK, NA = "FREE", "UNASSIGNED", "BREAK", "—"
+FREE, UNASSIGNED, BREAK, NA, CLOSED = "FREE", "UNASSIGNED", "BREAK", "—", "CLOSED (HALF DAY)"
 MAX_BYTES = 5 * 1024 * 1024
 MAX_UNZIPPED = 60 * 1024 * 1024
 DAY_NAMES = {"mon": "Monday", "tue": "Tuesday", "wed": "Wednesday", "thu": "Thursday", "fri": "Friday",
@@ -72,7 +72,7 @@ def build(ctx: dict, secret: str) -> bytes:
              "How to review:", "1. Open a day sheet. Each column is a class-section, each row a period.",
              "2. Click a lesson cell and pick a lesson from its dropdown, or FREE (no lesson, intended) or UNASSIGNED (a gap still to fill).",
              "3. To remove a lesson pick FREE or UNASSIGNED. A blank cell is treated as UNCHANGED and never deletes a lesson.",
-             "4. BREAK and — (not part of that class's bell) cells are locked.",
+             "4. BREAK, — (not part of that class's bell) and CLOSED (HALF DAY) cells are locked. Half-day sheets end at the configured last period.",
              "5. Save as .xlsx and upload it in School OS → Timetable → Excel review. Uploading never publishes.",
              "Do not rename sheets, insert/delete rows or columns, or edit the hidden sheets — the upload will be rejected.",
              "Cell colours follow the teacher (see Teachers sheet) and update when you pick another lesson."]
@@ -107,11 +107,15 @@ def build(ctx: dict, secret: str) -> bytes:
             codes_ws.append(row); code_rows.append(row)
 
     break_fill = PatternFill("solid", fgColor="E5E7EB"); na_fill = PatternFill("solid", fgColor="F3F4F6")
+    closed_fill = PatternFill("solid", fgColor="D1D5DB")
+    cutoffs, half_missing = ctx.get("cutoffs") or {}, ctx.get("half_missing") or []
     sec_cols = {sec["id"]: 3 + i for i, sec in enumerate(ctx["sections"])}
     period_rows = {p["period_no"]: FIRST_ROW + i for i, p in enumerate(ctx["periods"])}
     for day in ctx["days"]:
         ws = wb.create_sheet(DAY_NAMES[day])
-        ws.cell(row=1, column=1, value=f"{DAY_NAMES[day]} — whole-school timetable").font = Font(bold=True, size=13)
+        short = (f" — HALF DAY: lessons end after {next((p['label'] for p in ctx['periods'] if p['period_no'] == cutoffs[day]), 'P' + str(cutoffs[day]))}, later periods CLOSED" if day in cutoffs
+                 else " — HALF DAY: last teaching period NOT CONFIGURED (set it in School calendar)" if day in half_missing else "")
+        ws.cell(row=1, column=1, value=f"{DAY_NAMES[day]} — whole-school timetable{short}").font = Font(bold=True, size=13, color="B91C1C" if short else None)
         ws.cell(row=2, column=1, value=meta_line).font = Font(italic=True, size=9)
         ws.cell(row=4, column=1, value="Period"); ws.cell(row=4, column=2, value="Time")
         for sec in ctx["sections"]:
@@ -134,6 +138,8 @@ def build(ctx: dict, secret: str) -> bytes:
                     c.value = NA; c.fill = na_fill; continue
                 if sp.get("is_break"):
                     c.value = BREAK; c.fill = break_fill; c.font = Font(italic=True, color="6B7280"); continue
+                if day in cutoffs and p["period_no"] > cutoffs[day]:
+                    c.value = CLOSED; c.fill = closed_fill; c.font = Font(italic=True, bold=True, color="374151"); continue
                 o = ctx["cells"].get((sec["id"], day, p["period_no"]))
                 cell_key = f"{day}-{p['period_no']}"
                 c.value = option_label(o) if o else (UNASSIGNED if cell_key in ctx["unassigned"].get(sec["id"], set()) else FREE)
@@ -228,7 +234,7 @@ def parse(data: bytes, secret: str) -> dict:
 
 
 def interpret(raw: str, sid: str, codes: dict) -> tuple[str, dict | None]:
-    """Map one cell's text to (kind, lesson). kind: blank|free|unassigned|break|na|lesson|unknown."""
+    """Map one cell's text to (kind, lesson). kind: blank|free|unassigned|break|na|closed|lesson|unknown."""
     v = raw.strip()
     if not v:
         return "blank", None
@@ -237,6 +243,8 @@ def interpret(raw: str, sid: str, codes: dict) -> tuple[str, dict | None]:
         return up.lower(), None
     if up == BREAK:
         return "break", None
+    if up == CLOSED:
+        return "closed", None
     if v == NA:
         return "na", None
     m = CODE_RE.search(v)

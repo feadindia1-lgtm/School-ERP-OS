@@ -19,7 +19,7 @@ ROW_FIELDS = ["school", "academic_year", "version", "status", "section", "weekda
 def meta_lines(meta: dict) -> list[str]:
     return [f"School: {meta['school']}", f"Academic year: {meta['academic_year']}",
             f"Version: {meta['version']}  |  Status: {meta['status'].upper()}",
-            f"Generated: {meta['generated_at']}"]
+            f"Generated: {meta['generated_at']}"] + ([meta["half_day_note"]] if meta.get("half_day_note") else [])
 
 
 def build_csv(meta: dict, rows: list[dict]) -> bytes:
@@ -40,6 +40,7 @@ def build_xlsx(meta: dict, grids: list[dict], rows: list[dict]) -> bytes:
         info.cell(row=i, column=1, value=line).font = Font(bold=i == 1, size=12 if i == 1 else 11)
     info.column_dimensions["A"].width = 70
     head_fill = PatternFill("solid", fgColor="1F2937")
+    closed_fill = PatternFill("solid", fgColor="D1D5DB")
     used: set[str] = set()
     for g in grids:
         name = "".join(ch for ch in g["title"] if ch not in "[]:*?/\\")[:28] or "Sheet"
@@ -52,7 +53,7 @@ def build_xlsx(meta: dict, grids: list[dict], rows: list[dict]) -> bytes:
         ws.cell(row=1, column=1, value=f"{g['title']} — {meta['school']} — {meta['academic_year']} — v{meta['version']} ({meta['status']})").font = Font(bold=True)
         ws.cell(row=3, column=1, value="Period")
         for j, day in enumerate(g["days"], start=2):
-            ws.cell(row=3, column=j, value=DAY_LABELS.get(day, day))
+            ws.cell(row=3, column=j, value=g.get("day_titles", {}).get(day) or DAY_LABELS.get(day, day))
             ws.column_dimensions[ws.cell(row=3, column=j).column_letter].width = 22
         for c in ws[3]:
             c.font = Font(bold=True, color="FFFFFF"); c.fill = head_fill
@@ -62,6 +63,8 @@ def build_xlsx(meta: dict, grids: list[dict], rows: list[dict]) -> bytes:
             for j, day in enumerate(g["days"], start=2):
                 cell = ws.cell(row=i, column=j, value=g["cells"].get((day, p["period_no"]), "Break" if p.get("is_break") else ""))
                 cell.alignment = Alignment(wrap_text=True, vertical="top")
+                if (day, p["period_no"]) in g.get("closed", set()):
+                    cell.fill = closed_fill; cell.font = Font(italic=True, color="374151")
             ws.row_dimensions[i].height = 48
     flat = wb.create_sheet("All lessons")
     flat.append(ROW_FIELDS)
@@ -75,9 +78,11 @@ def build_xlsx(meta: dict, grids: list[dict], rows: list[dict]) -> bytes:
 
 
 def build_day_pdf(meta: dict, days: list[str], periods: list[dict], sections: list[dict], cells: dict,
-                  colours: dict, legend: list[dict], per_page: int = 7) -> bytes:
+                  colours: dict, legend: list[dict], per_page: int = 7, cutoffs: dict | None = None,
+                  half_missing: list[str] | None = None) -> bytes:
     """Day-wise matrix: periods down, sections across, cells tinted by teacher colour."""
     from reportlab.lib.pagesizes import A3
+    cutoffs, half_missing = cutoffs or {}, half_missing or []
     out = io.BytesIO()
     doc = SimpleDocTemplate(out, pagesize=landscape(A3), leftMargin=10 * mm, rightMargin=10 * mm,
                             topMargin=10 * mm, bottomMargin=10 * mm, title=f"Day-wise timetable — {meta['school']}")
@@ -92,7 +97,9 @@ def build_day_pdf(meta: dict, days: list[str], periods: list[dict], sections: li
                 story.append(PageBreak())
             first = False
             part = f" (sections {start + 1}–{start + len(chunk)} of {len(sections)})" if len(sections) > per_page else ""
-            story.append(Paragraph(f"<b>{meta['school']}</b> — {DAY_LABELS.get(day, day)}{part}", ss["Heading2"]))
+            short = (f" — HALF DAY (lessons end after {next((p['header'].split(chr(10))[0] for p in periods if p['period_no'] == cutoffs[day]), 'P' + str(cutoffs[day]))})" if day in cutoffs
+                     else " — HALF DAY (cutoff not configured)" if day in half_missing else "")
+            story.append(Paragraph(f"<b>{meta['school']}</b> — {DAY_LABELS.get(day, day)}{short}{part}", ss["Heading2"]))
             story.append(Paragraph(f"Academic year {meta['academic_year']} | {meta['version']} | <b>{meta['status'].upper()}</b> | Generated {meta['generated_at']}", ss["BodyText"]))
             story.append(Spacer(1, 3 * mm))
             data = [[Paragraph("Period", head_style)] + [Paragraph(s["name"], head_style) for s in chunk]]
@@ -107,6 +114,9 @@ def build_day_pdf(meta: dict, days: list[str], periods: list[dict], sections: li
                         txt = "—"
                     elif sp.get("is_break"):
                         txt = "Break"; style.append(("BACKGROUND", (ci, ri), (ci, ri), colors.HexColor("#E5E7EB")))
+                    elif day in cutoffs and p["period_no"] > cutoffs[day]:
+                        txt = ("!! AFTER HALF-DAY CUTOFF<br/>" + c["text"]) if c else "Closed (half day)"
+                        style.append(("BACKGROUND", (ci, ri), (ci, ri), colors.HexColor("#FCA5A5" if c else "#D1D5DB")))
                     elif c:
                         txt = c["text"]
                         if colours.get(c["teacher_user_id"]):
@@ -152,8 +162,10 @@ def build_pdf(meta: dict, grids: list[dict]) -> bytes:
         story.append(Paragraph(f"<b>{meta['school']}</b> — {g['title']}", ss["Heading2"]))
         story.append(Paragraph(f"Academic year {meta['academic_year']} &nbsp;|&nbsp; Version {meta['version']} &nbsp;|&nbsp; "
                                f"<b>{status}</b> &nbsp;|&nbsp; Generated {meta['generated_at']}", ss["BodyText"]))
+        if meta.get("half_day_note"):
+            story.append(Paragraph(f"<b>{meta['half_day_note']}</b>", ss["BodyText"]))
         story.append(Spacer(1, 4 * mm))
-        data = [[Paragraph("Period", head_style)] + [Paragraph(DAY_LABELS.get(d, d), head_style) for d in g["days"]]]
+        data = [[Paragraph("Period", head_style)] + [Paragraph(g.get("day_titles", {}).get(d) or DAY_LABELS.get(d, d), head_style) for d in g["days"]]]
         for p in g["periods"]:
             row = [Paragraph(p["header"].replace("\n", "<br/>"), cell_style)]
             for d in g["days"]:
@@ -170,6 +182,9 @@ def build_pdf(meta: dict, grids: list[dict]) -> bytes:
         for i, p in enumerate(g["periods"], start=1):
             if p.get("is_break"):
                 style.append(("BACKGROUND", (0, i), (-1, i), colors.HexColor("#F3F4F6")))
+            for j, d in enumerate(g["days"], start=1):
+                if (d, p["period_no"]) in g.get("closed", set()):
+                    style.append(("BACKGROUND", (j, i), (j, i), colors.HexColor("#D1D5DB")))
         t.setStyle(TableStyle(style))
         story.append(t)
     doc.build(story)

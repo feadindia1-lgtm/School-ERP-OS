@@ -44,6 +44,7 @@ from app.models.academic import WEEKDAYS
 from app.models.timetable import (
     ProxyConfig, Substitution, TimetableSectionMeta, TimetableSlot,
 )
+from app.services import half_day as hd
 from app.services.alert_service import create_alert
 from app.services.audit_service import log_event
 
@@ -102,8 +103,8 @@ async def _get_bell(db, tid: str, bid: str) -> dict:
 
 async def _get_working_policy(db, tid: str, yid: str) -> dict:
     pol = await db.working_day_policies.find_one({"tenant_id": tid, "academic_year_id": yid})
-    if pol: return pol
-    return {"working_days": ["mon","tue","wed","thu","fri"], "half_days": [], "weekly_off": ["sat","sun"]}
+    if pol: return {k: v for k, v in pol.items() if k != "_id"}
+    return {"working_days": ["mon","tue","wed","thu","fri"], "half_days": [], "half_day_last_period": {}, "weekly_off": ["sat","sun"]}
 
 
 async def _validate_slot_fks(db, tid: str, p: dict) -> dict:
@@ -132,6 +133,12 @@ async def _validate_slot_fks(db, tid: str, p: dict) -> dict:
     bell_period = next((bp for bp in periods if bp.get("period_no") == p["period_no"]), None)
     if bell_period and bell_period.get("is_break"):
         raise HTTPException(status_code=409, detail={"code": "period_is_break", "message": "Cannot assign a class to a break period"})
+    if p["weekday"] in hd.missing(pol):
+        raise HTTPException(status_code=409, detail={"code": "half_day_not_configured", "message": hd.missing_message([p["weekday"]])})
+    cut = hd.cutoffs(pol)
+    if hd.closed(cut, p["weekday"], p["period_no"]):
+        raise HTTPException(status_code=409, detail={"code": "after_half_day_cutoff",
+                            "message": f"{hd.DAY_NAMES[p['weekday']]} is a half-day — lessons are allowed only up to period {cut[p['weekday']]}"})
     if p.get("subject_id"):
         if not await db.subjects.find_one({"_id": _oid(p["subject_id"]), "tenant_id": tid}):
             raise HTTPException(status_code=400, detail="subject_id not found")
@@ -250,6 +257,7 @@ async def _validate_section(db, tid: str, yid: str, section_id: str) -> dict:
         return {"ok": False, "errors": issues, "warnings": [], "slot_count": len(slots)}
     periods = {int(p["period_no"]): p for p in bell.get("periods") or [] if isinstance(p.get("period_no"), int)}
     working = pol.get("working_days", WEEKDAYS)
+    cut, half_missing = hd.cutoffs(pol), set(hd.missing(pol))
     sec = await db.academic_sections.find_one({"_id": _oid(section_id), "tenant_id": tid})
     assigns = await db.teacher_assignments.find({"tenant_id": tid, "academic_year_id": yid}).to_list(5000)
     teacher_ids = {s["teacher_user_id"] for s in slots if s.get("teacher_user_id")}
@@ -269,6 +277,11 @@ async def _validate_section(db, tid: str, yid: str, section_id: str) -> dict:
             issues.append(_issue("error", "period_is_break", f"{where}: class assigned during a break", **cell))
         if s["weekday"] not in working:
             issues.append(_issue("error", "non_working_day", f"{where}: {s['weekday']} is not a working day", **cell))
+        if s["weekday"] in half_missing:
+            issues.append(_issue("error", "half_day_not_configured", f"{where}: {hd.missing_message([s['weekday']])}", **cell))
+        elif hd.closed(cut, s["weekday"], s["period_no"]):
+            issues.append(_issue("error", "after_half_day_cutoff",
+                                 f"{where}: {hd.DAY_NAMES[s['weekday']]} is a half-day ending after period {cut[s['weekday']]} — remove this lesson", **cell))
         if s.get("subject_id") and s["subject_id"] not in subject_ids:
             issues.append(_issue("error", "subject_missing", f"{where}: subject no longer exists", **cell))
         if s.get("room_id") and s["room_id"] not in room_ids:
@@ -300,7 +313,8 @@ async def _validate_section(db, tid: str, yid: str, section_id: str) -> dict:
     teaching = [p for p in periods.values() if not p.get("is_break")]
     filled = {(s["weekday"], s["period_no"]) for s in slots}
     free_marked = set((meta or {}).get("free_cells") or [])
-    empty = sum(1 for wd in working for p in teaching if (wd, int(p["period_no"])) not in filled and f"{wd}-{int(p['period_no'])}" not in free_marked)
+    empty = sum(1 for wd in working if wd not in half_missing for p in teaching
+                if not hd.closed(cut, wd, p["period_no"]) and (wd, int(p["period_no"])) not in filled and f"{wd}-{int(p['period_no'])}" not in free_marked)
     if empty:
         issues.append(_issue("warning", "empty_cells", f"{empty} teaching period(s) have nothing scheduled"))
     # Weekly-load check against TeacherAssignment.weekly_periods
@@ -615,6 +629,8 @@ async def get_grid(
         "bell_schedule": bell,
         "working_days": pol.get("working_days", []),
         "weekly_off": pol.get("weekly_off", []),
+        "half_day_cutoffs": hd.cutoffs(pol),
+        "half_day_setup_missing": hd.missing(pol),
         "slots": [_out(s) for s in slots],
         "teacher_assignments": [_out(a) for a in assigns],
     }
@@ -768,7 +784,7 @@ async def timetable_for_date(
     q: dict = {"tenant_id": tid, "academic_year_id": academic_year_id, "weekday": wd}
     if section_id: q["section_id"] = section_id
     if teacher_user_id: q["teacher_user_id"] = teacher_user_id
-    slots = await db.timetable_slots.find(q).sort("period_no", 1).to_list(500)
+    slots = hd.keep_open(await db.timetable_slots.find(q).sort("period_no", 1).to_list(500), await _get_working_policy(db, tid, academic_year_id))
     sub_q = {"tenant_id": tid, "date": date, "status": "approved"}
     if section_id: sub_q["section_id"] = section_id
     subs = await db.substitutions.find(sub_q).to_list(500)
@@ -944,12 +960,13 @@ async def get_absences(
     absences = await _detect_absences(db, tid, date, academic_year_id)
     # For each absent teacher, compute affected periods (from master timetable on that weekday).
     wd = _weekday_of(date)
+    pol = await _get_working_policy(db, tid, academic_year_id)
     rows: list[dict] = []
     for tu_id, meta in absences.items():
-        slots = await db.timetable_slots.find({
+        slots = hd.keep_open(await db.timetable_slots.find({
             "tenant_id": tid, "academic_year_id": academic_year_id,
             "weekday": wd, "teacher_user_id": tu_id,
-        }).sort("period_no", 1).to_list(100)
+        }).sort("period_no", 1).to_list(100), pol)
         # If a substitution is already approved for this slot/date, mark it covered.
         covered: dict[tuple[str, int], dict] = {}
         subs = await db.substitutions.find({

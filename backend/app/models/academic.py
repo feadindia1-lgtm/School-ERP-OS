@@ -130,6 +130,7 @@ class WorkingDayPolicy(BaseDocument):
     academic_year_id: str
     working_days: list[str] = Field(default_factory=lambda: ["mon", "tue", "wed", "thu", "fri"])
     half_days: list[str] = Field(default_factory=list)         # subset of working_days
+    half_day_last_period: dict[str, int] = Field(default_factory=dict)  # {weekday: last teaching period_no}
     weekly_off: list[str] = Field(default_factory=lambda: ["sat", "sun"])
     notes: str | None = None
 

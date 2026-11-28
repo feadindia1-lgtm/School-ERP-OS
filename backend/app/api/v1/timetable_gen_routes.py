@@ -28,6 +28,7 @@ from app.core.deps import require_permission
 from app.core.permissions import P_TIMETABLE_MANAGE, P_TIMETABLE_PUBLISH, P_TIMETABLE_VIEW
 from app.models.academic import WEEKDAYS
 from app.models.timetable import GenerationRun, GeneratorSettings, TimetableSectionMeta, TimetableSlot, TimetableVersion
+from app.services import half_day as hd
 from app.services import timetable_export as tx
 from app.services.audit_service import log_event
 from app.services.alert_service import create_alert
@@ -115,6 +116,7 @@ async def _build_problem(db, tid: str, yid: str, mode: str, section_ids: list[st
     """Return (canonical problem for the solver, context for labelling/apply)."""
     pol = await _get_working_policy(db, tid, yid)
     days = [d for d in WEEKDAYS if d in pol.get("working_days", []) and d not in pol.get("weekly_off", [])]
+    cut, half_missing = hd.cutoffs(pol), hd.missing(pol)
     st = await _settings(db, tid, yid)
     classes = {str(c["_id"]): c for c in await db.academic_classes.find({"tenant_id": tid, "academic_year_id": yid}).to_list(1000)}
     sections = sorted(await db.academic_sections.find({"tenant_id": tid, "academic_year_id": yid}).to_list(2000),
@@ -168,11 +170,25 @@ async def _build_problem(db, tid: str, yid: str, mode: str, section_ids: list[st
             k = f"{sl['section_id']}:{sl.get('subject_id')}:{sl.get('teacher_user_id')}"
             fixed_count[k] = fixed_count.get(k, 0) + 1
 
-    p_sections = []
+    p_sections, half_notes, available = [], [], 0
     for sid in scope:
         teaching = sorted(int(p["period_no"]) for p in bells[sid].get("periods") or []
                           if isinstance(p.get("period_no"), int) and not p.get("is_break"))
-        free = [[d, p] for d in days for p in teaching if (d, p) not in fixed_by_section.get(sid, set())]
+        free = []
+        for d in days:
+            if d in half_missing:
+                half_notes.append({"code": "half_day_not_configured", "level": "error", "section_id": sid, "day": d,
+                                   "message": f"{ctx_sections[sid]['name']}: {hd.missing_message([d])}"})
+                continue
+            open_p = [p for p in teaching if not hd.closed(cut, d, p)]
+            if len(open_p) < len(teaching):
+                gone = [p for p in teaching if p not in open_p]
+                half_notes.append({"code": "half_day_cutoff", "level": "info", "section_id": sid, "day": d, "last_period": cut[d],
+                                   "unavailable_periods": gone,
+                                   "message": f"{ctx_sections[sid]['name']}: {hd.DAY_NAMES[d]} is a half-day — lessons only up to period {cut[d]}; "
+                                              f"period(s) {', '.join(map(str, gone))} unavailable"})
+            available += len(open_p)
+            free += [[d, p] for p in open_p if (d, p) not in fixed_by_section.get(sid, set())]
         p_sections.append({"id": sid, "name": ctx_sections[sid]["name"], "free_cells": free})
 
     subj_rules = {r["subject_id"]: r for r in st.get("subject_rules", [])}
@@ -180,7 +196,7 @@ async def _build_problem(db, tid: str, yid: str, mode: str, section_ids: list[st
     for r in st.get("teacher_rules", []):
         t_rules[r["teacher_user_id"]] = {k: v for k, v in {"max_per_day": r.get("max_per_day"),
                                                             "unavailable": sorted(r.get("unavailable") or [])}.items() if v}
-    diagnostics = list(skipped)
+    diagnostics = list(skipped) + half_notes
     demands: dict[str, dict] = {}
     assigns = sorted(await db.teacher_assignments.find({"tenant_id": tid, "academic_year_id": yid}).to_list(10000),
                      key=lambda a: str(a["_id"]))
@@ -235,12 +251,21 @@ async def _build_problem(db, tid: str, yid: str, mode: str, section_ids: list[st
         "room_capacity": {k: len(v) for k, v in sorted(rooms_by_type.items())},
         "room_busy_count": room_busy_count,
         "default_teacher_max_per_day": st.get("default_teacher_max_per_day", 6),
+        "half_day_cutoffs": {d: cut[d] for d in sorted(cut)}, "half_day_missing": half_missing,
         "mode": mode,
     }
-    ctx = {"sections": ctx_sections, "bells": bells, "scope": scope, "diagnostics": diagnostics,
+    ctx = {"sections": ctx_sections, "bells": bells, "scope": scope, "diagnostics": diagnostics, "available_periods": available,
            "rooms_by_type": rooms_by_type, "room_busy": {c: sorted(v) for c, v in room_busy.items()},
            "subjects": subjects, "users": users}
     return problem, ctx
+
+
+def _require_half_day_setup(problem: dict, ctx: dict) -> None:
+    if problem["half_day_missing"]:
+        raise HTTPException(status_code=409, detail={
+            "code": "half_day_setup_required", "days": problem["half_day_missing"],
+            "message": hd.missing_message(problem["half_day_missing"]) + " Generation is blocked until this is set.",
+            "diagnostics": [d for d in ctx["diagnostics"] if d["code"] == "half_day_not_configured"]})
 
 
 class GenerateIn(BaseModel):
@@ -254,6 +279,7 @@ async def generate(payload: GenerateIn, request: Request, user: dict = Depends(r
     db = get_db(); tid = user["tenant_id"]
     await _assert_year_editable(db, tid, payload.academic_year_id)
     problem, ctx = await _build_problem(db, tid, payload.academic_year_id, payload.mode, payload.section_ids)
+    _require_half_day_setup(problem, ctx)
     h = problem_hash(problem)
     t0 = time.monotonic()
     static = diagnose(problem) if problem["demands"] else []
@@ -283,6 +309,7 @@ async def generate(payload: GenerateIn, request: Request, user: dict = Depends(r
         diagnostics=ctx["diagnostics"] + static,
         stats={"sections": len(ctx["scope"]), "demands": len(problem["demands"]), "required_periods": required,
                "placed_periods": len(result["placements"]), "solver_status": result["solver_status"],
+               "available_periods": ctx["available_periods"], "half_day_cutoffs": problem["half_day_cutoffs"],
                "objective": result["objective"], "seconds": round(time.monotonic() - t0, 2)},
         created_by_user_id=user.get("id"),
     ).to_mongo()
@@ -334,6 +361,7 @@ async def _apply_locked(db, tid: str, rid: str, run: dict, request: Request, use
     if await db.timetable_generation_runs.find_one({"_id": run["_id"], "applied_at": {"$ne": None}}):
         return {"applied": True, "already_applied": True, "run": _out(run)}
     problem, ctx = await _build_problem(db, tid, run["academic_year_id"], run["mode"], run["section_ids"])
+    _require_half_day_setup(problem, ctx)
     if problem_hash(problem) != run["input_hash"] or ctx["scope"] != run["section_ids"]:
         raise HTTPException(status_code=409, detail={"code": "stale_run",
                             "message": "Timetable data changed since this run was generated. Generate again."})
@@ -551,11 +579,12 @@ async def current_version(db, tid: str, yid: str) -> dict | None:
 async def published_slots(db, tid: str, yid: str, weekday: str | None = None) -> list[dict]:
     """Slots of the active published whole-school version (legacy fallback: live slots)."""
     ver = await current_version(db, tid, yid)
+    pol = await _get_working_policy(db, tid, yid)
     if ver:
-        return [s for s in ver["slots"] if weekday is None or s["weekday"] == weekday]
+        return hd.keep_open([s for s in ver["slots"] if weekday is None or s["weekday"] == weekday], pol)
     q = {"tenant_id": tid, "academic_year_id": yid}
     if weekday: q["weekday"] = weekday
-    return await db.timetable_slots.find(q).to_list(20000)
+    return hd.keep_open(await db.timetable_slots.find(q).to_list(20000), pol)
 
 
 # ---------------- exports ----------------
@@ -596,6 +625,13 @@ async def export_timetable(academic_year_id: str, format: str = "pdf", source: s
     bells = {str(b["_id"]): b for b in await db.bell_schedules.find({"tenant_id": tid, "_id": {"$in": [_oid(b) for b in bell_ids]}}).to_list(100)}
     pol = await _get_working_policy(db, tid, yid)
     days = [d for d in WEEKDAYS if d in pol.get("working_days", [])]
+    cut, half_missing = hd.cutoffs(pol), hd.missing(pol)
+    plabel = {p.get("period_no"): p.get("label") for b in bells.values() for p in b.get("periods", [])}
+    lab = lambda d: plabel.get(cut[d]) or f"P{cut[d]}"
+    day_titles = {d: f"{tx.DAY_LABELS[d]} (half day, ends after {lab(d)})" for d in cut} | {d: f"{tx.DAY_LABELS[d]} (half day — cutoff NOT SET)" for d in half_missing}
+    if day_titles:
+        meta["half_day_note"] = "Half-days: " + "; ".join(
+            [f"{tx.DAY_LABELS[d]} — lessons end after {lab(d)} (period {cut[d]})" for d in cut] + [f"{tx.DAY_LABELS[d]} — cutoff not configured" for d in half_missing])
 
     def period_info(bid: str, pno: int) -> dict:
         return next((p for p in (bells.get(bid) or {}).get("periods", []) if p.get("period_no") == pno), {})
@@ -621,13 +657,22 @@ async def export_timetable(academic_year_id: str, format: str = "pdf", source: s
             t = f"{p.get('start_time', '')}-{p.get('end_time', '')}".strip("-")
             periods.append({"period_no": p.get("period_no"), "is_break": p.get("is_break"),
                             "header": f"{p.get('label') or 'P' + str(p.get('period_no'))}\n{t}"})
-        cells = {}
+        cells, closed = {}, set()
         for r in rs:
             third = r["room"] if view == "section" else r["section"]
             second = r["teacher"] if view == "section" else r["room"]
-            cells[(r["weekday"], r["period_no"])] = "\n".join(x for x in [r["subject"] or r["label"], second, third] if x)
+            txt = "\n".join(x for x in [r["subject"] or r["label"], second, third] if x)
+            if hd.closed(cut, r["weekday"], r["period_no"]):
+                txt = "!! AFTER HALF-DAY CUTOFF\n" + txt
+            cells[(r["weekday"], r["period_no"])] = txt
+        for d in cut:
+            for p in periods:
+                if not p.get("is_break") and isinstance(p.get("period_no"), int) and hd.closed(cut, d, p["period_no"]):
+                    closed.add((d, p["period_no"]))
+                    cells.setdefault((d, p["period_no"]), "Closed (half day)")
         title = (secs.get(gid) if view == "section" else teachers.get(gid)) or gid
-        grids.append({"title": f"{'Section' if view == 'section' else 'Teacher'}: {title}", "days": days, "periods": periods, "cells": cells})
+        grids.append({"title": f"{'Section' if view == 'section' else 'Teacher'}: {title}", "days": days, "periods": periods, "cells": cells,
+                      "closed": closed, "day_titles": day_titles})
     fname = f"timetable-{tenant.get('slug', 'school')}-{year.get('name', '')}-{status}-v{version_label.replace(' ', '')}-{view}".replace("/", "-")
     if format == "csv":
         return Response(tx.build_csv(meta, rows), media_type="text/csv", headers={"Content-Disposition": f'attachment; filename="{fname}.csv"'})

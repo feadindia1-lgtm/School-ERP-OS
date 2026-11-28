@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { api, formatApiError } from "@/lib/api";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -16,6 +17,12 @@ export default function GeneratorPage() {
   const [busy, setBusy] = useState(false);
   const [run, setRun] = useState(null);
   const [runs, setRuns] = useState([]);
+  const [halfMissing, setHalfMissing] = useState([]);
+  useEffect(() => {
+    if (!yearId) return;
+    api.get("/school/academic/working-day-policy", { params: { academic_year_id: yearId } })
+      .then(({ data }) => setHalfMissing(data.half_day_setup_missing || [])).catch(() => setHalfMissing([]));
+  }, [yearId]);
   const loadRuns = useCallback(async () => {
     if (!yearId) return;
     try { const { data } = await api.get("/school/timetable/generator/runs", { params: { academic_year_id: yearId } }); setRuns(data); }
@@ -52,11 +59,18 @@ export default function GeneratorPage() {
               <SelectItem value="fill">Keep existing cells, fill the rest</SelectItem>
             </SelectContent>
           </Select>
-          <Button onClick={generate} disabled={!yearId || busy} data-testid="btn-generate-timetable">
+          <Button onClick={generate} disabled={!yearId || busy || halfMissing.length > 0} data-testid="btn-generate-timetable">
             {busy ? <CircleNotch size={14} className="mr-1 animate-spin" /> : <Lightning size={14} className="mr-1" />}Generate
           </Button>
         </div>
       </div>
+      {halfMissing.length > 0 && (
+        <div className="border-l-4 border-[var(--accent-red)] bg-red-50 p-4 text-sm" data-testid="generator-half-day-setup">
+          <div className="font-semibold">Half-day setup needed</div>
+          <div className="text-xs mt-1">{halfMissing.map((d) => d.toUpperCase()).join(", ")} {halfMissing.length > 1 ? "are" : "is"} marked as a half-day but has no last teaching period. Generation is blocked until you choose it in{" "}
+            <Link to="/school/academic/calendar" className="underline font-semibold" data-testid="generator-half-day-link">School calendar</Link>.</div>
+        </div>
+      )}
       {run && <GeneratorResult key={run.id + (run.applied_at || "")} run={run} lk={lk} onApplied={() => { open(run.id); loadRuns(); }} />}
       <div className="grid lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2"><GeneratorRules yearId={yearId} lk={lk} /></div>

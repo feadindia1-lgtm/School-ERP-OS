@@ -72,6 +72,8 @@ export default function TodayPage() {
             {day.run && <span className="flex items-center gap-1">Proxy run <StatusPill status={day.run.status} testid="today-run-status" /></span>}
           </div>
           {day.non_working_reason && <div className="text-sm" data-testid="today-non-working">{day.non_working_reason} — no classes scheduled.</div>}
+          {!day.non_working_reason && day.half_day_last_period && <div className="text-xs font-semibold text-amber-700" data-testid="today-half-day">Half day — lessons end after period {day.half_day_last_period}.</div>}
+          {!day.non_working_reason && day.half_day_not_configured && <div className="text-xs font-semibold text-[var(--accent-red)]" data-testid="today-half-day-unset">Half day with no last period set — no lessons are scheduled until it is configured in School calendar.</div>}
           {!day.non_working_reason && (day.rows.length ? (
             <div className="overflow-x-auto"><table className="w-full text-xs">
               <thead><tr className="text-left overline text-[9px]"><th className="p-2">Period</th><th className="p-2">Class</th><th className="p-2">Subject</th><th className="p-2">Teacher</th><th className="p-2">Room</th></tr></thead>

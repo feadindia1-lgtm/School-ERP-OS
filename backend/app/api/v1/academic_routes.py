@@ -51,6 +51,7 @@ from app.models.academic import (
     AcademicClass, AcademicSection, AcademicYear, BellSchedule, BoardConfig,
     Holiday, Room, Subject, SubjectGroup, TeacherAssignment, WorkingDayPolicy,
 )
+from app.services import half_day as hd
 from app.services.audit_service import log_event
 
 router = APIRouter(prefix="/school/academic", tags=["academic"])
@@ -783,15 +784,24 @@ class PutWorkingDayPolicy(BaseModel):
     working_days: list[str]
     half_days: list[str] = Field(default_factory=list)
     weekly_off: list[str] = Field(default_factory=list)
+    half_day_last_period: dict[str, int] = Field(default_factory=dict)
     notes: str | None = None
+
+
+def _policy_out(d: dict) -> dict:
+    out = _out(d) if d.get("_id") else dict(d)
+    out.setdefault("half_day_last_period", {})
+    out["half_day_last_period"] = out["half_day_last_period"] or {}
+    out["half_day_setup_missing"] = hd.missing(out)
+    return out
 
 
 @router.get("/working-day-policy")
 async def get_working_days(academic_year_id: str, user: dict = Depends(require_permission(P_ACADEMIC_VIEW))):
     db = get_db()
     d = await db.working_day_policies.find_one({"tenant_id": user["tenant_id"], "academic_year_id": academic_year_id})
-    if not d: return {"academic_year_id": academic_year_id, "working_days": ["mon","tue","wed","thu","fri"], "half_days": [], "weekly_off": ["sat","sun"], "notes": None, "id": None}
-    return _out(d)
+    if not d: return _policy_out({"academic_year_id": academic_year_id, "working_days": ["mon","tue","wed","thu","fri"], "half_days": [], "weekly_off": ["sat","sun"], "notes": None, "id": None})
+    return _policy_out(d)
 
 
 @router.put("/working-day-policy")
@@ -806,18 +816,39 @@ async def put_working_days(payload: PutWorkingDayPolicy, request: Request, user:
         raise HTTPException(status_code=409, detail={"code": "weekday_conflict", "message": f"Days both working & weekly-off: {sorted(overlap)}"})
     if not set(payload.half_days).issubset(set(payload.working_days)):
         raise HTTPException(status_code=400, detail="half_days must be a subset of working_days")
+    cut = {d: v for d, v in payload.half_day_last_period.items() if d in payload.half_days}
+    unset = [d for d in WEEKDAYS if d in payload.half_days and d not in cut]
+    if unset:
+        raise HTTPException(status_code=400, detail={"code": "half_day_cutoff_required", "days": unset,
+                            "message": f"Choose the last teaching period for each half-day: {', '.join(hd.DAY_NAMES[d] for d in unset)}"})
+    bells = await db.bell_schedules.find({"tenant_id": user["tenant_id"], "academic_year_id": payload.academic_year_id}).to_list(200)
+    teaching = {int(p["period_no"]) for b in bells for p in b.get("periods") or [] if isinstance(p.get("period_no"), int) and not p.get("is_break")}
+    for d, v in cut.items():
+        if v < 1 or (teaching and v not in teaching):
+            raise HTTPException(status_code=400, detail={"code": "half_day_cutoff_invalid", "days": [d],
+                                "message": f"{hd.DAY_NAMES[d]}: period {v} is not a teaching period in any bell schedule of this year"})
     existing = await db.working_day_policies.find_one({"tenant_id": user["tenant_id"], "academic_year_id": payload.academic_year_id})
     payload_dict = payload.model_dump()
+    payload_dict["half_day_last_period"] = cut
     payload_dict["updated_at"] = _now_iso()
+    old = existing or {}
+    half_changed = (sorted(old.get("half_days") or []) != sorted(payload.half_days)
+                    or (old.get("half_day_last_period") or {}) != cut)
+    if half_changed:
+        await db.timetable_section_meta.update_many(
+            {"tenant_id": user["tenant_id"], "academic_year_id": payload.academic_year_id},
+            {"$set": {"status": "draft", "has_unpublished_changes": True, "last_validation_ok": None,
+                      "needs_review_reason": "half_day_policy_changed", "updated_at": _now_iso()}})
     if existing:
         await db.working_day_policies.update_one({"_id": existing["_id"]}, {"$set": payload_dict})
     else:
-        doc = WorkingDayPolicy(tenant_id=user["tenant_id"], **payload.model_dump()).to_mongo()
+        doc = WorkingDayPolicy(tenant_id=user["tenant_id"], **(payload.model_dump() | {"half_day_last_period": cut})).to_mongo()
         await db.working_day_policies.insert_one(doc)
     await log_event(action="academic.working_days.set", resource="working_day_policy",
                     resource_id=payload.academic_year_id, tenant_id=user["tenant_id"],
-                    actor=user, request=request, new_value=payload_dict)
-    return _out(await db.working_day_policies.find_one({"tenant_id": user["tenant_id"], "academic_year_id": payload.academic_year_id}))
+                    actor=user, request=request, old_value={k: old.get(k) for k in ("half_days", "half_day_last_period")} if existing else None,
+                    new_value=payload_dict, metadata={"timetable_marked_for_review": half_changed})
+    return _policy_out(await db.working_day_policies.find_one({"tenant_id": user["tenant_id"], "academic_year_id": payload.academic_year_id}))
 
 
 # ============================================================

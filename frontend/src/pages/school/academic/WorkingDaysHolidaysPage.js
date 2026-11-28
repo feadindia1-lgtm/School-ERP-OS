@@ -12,11 +12,45 @@ import { useAcademicYears, useCurrentYear, WEEKDAYS, WEEKDAY_LABELS } from "./_s
 const field = "mt-2 h-10 rounded-none border-x-0 border-t-0 border-b-2 border-[var(--ink)] focus-visible:ring-0 focus-visible:border-[var(--klein)] px-0";
 const HOLIDAY_CATEGORIES = ["public", "school", "optional", "exam"];
 
+function HalfDayCutoffs({ policy, bellPeriods, readonly, onChange }) {
+  const days = WEEKDAYS.filter(d => policy.half_days?.includes(d) && policy.working_days?.includes(d));
+  if (!days.length) return null;
+  const saved = policy.half_day_setup_missing || [];
+  return (
+    <div className="border-l-2 border-[var(--accent-yellow)] pl-3 space-y-2" data-testid="half-day-cutoffs">
+      <div className="text-xs text-[var(--tinted-grey-500)]">Last teaching period on each half-day. Later periods are closed for lessons, generation, exports and proxies.</div>
+      {saved.length > 0 && (
+        <div className="text-xs text-[var(--accent-red)] font-semibold" data-testid="half-day-setup-missing">
+          Setup needed: choose the last period for {saved.map(d => WEEKDAY_LABELS[d]).join(", ")}. Timetable generation is blocked until then.
+        </div>
+      )}
+      {bellPeriods.length === 0 && <div className="text-xs text-[var(--accent-red)]" data-testid="half-day-no-bells">Create a bell schedule first to pick a period.</div>}
+      {days.map(d => (
+        <div key={d} className="flex items-center gap-3">
+          <span className="w-12 text-xs uppercase tracking-widest font-semibold">{WEEKDAY_LABELS[d]}</span>
+          <Select value={policy.half_day_last_period?.[d] ? String(policy.half_day_last_period[d]) : ""} disabled={readonly || !bellPeriods.length}
+            onValueChange={v => onChange(d, Number(v))}>
+            <SelectTrigger className="rounded-none h-9 w-[220px]" data-testid={`half-day-cutoff-${d}`}><SelectValue placeholder="Choose last period" /></SelectTrigger>
+            <SelectContent>
+              {bellPeriods.map(p => (
+                <SelectItem key={p.period_no} value={String(p.period_no)} data-testid={`half-day-cutoff-${d}-p${p.period_no}`}>
+                  Up to {p.label || `P${p.period_no}`} (period {p.period_no}{p.end_time ? `, ends ${p.end_time}` : ""})
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export default function WorkingDaysHolidaysPage() {
   const { years } = useAcademicYears();
   const { yearId, setYearId, currentYear } = useCurrentYear(years);
   const readonly = currentYear?.status === "archived";
   const [policy, setPolicy] = useState(null);
+  const [bellPeriods, setBellPeriods] = useState([]);
   const [holidays, setHolidays] = useState([]);
   const [holOpen, setHolOpen] = useState(false);
   const [holForm, setHolForm] = useState({ name: "", start_date: "", end_date: "", category: "public", is_recurring: false, notes: "" });
@@ -24,11 +58,15 @@ export default function WorkingDaysHolidaysPage() {
   const load = useCallback(async () => {
     if (!yearId) return;
     try {
-      const [p, h] = await Promise.all([
+      const [p, h, b] = await Promise.all([
         api.get(`/school/academic/working-day-policy?academic_year_id=${yearId}`),
         api.get(`/school/academic/holidays?academic_year_id=${yearId}`),
+        api.get(`/school/academic/bell-schedules?academic_year_id=${yearId}`),
       ]);
       setPolicy(p.data); setHolidays(h.data);
+      const seen = {};
+      (b.data || []).forEach(bs => (bs.periods || []).forEach(pr => { if (!pr.is_break && Number.isInteger(pr.period_no) && !seen[pr.period_no]) seen[pr.period_no] = pr; }));
+      setBellPeriods(Object.values(seen).sort((a, c) => a.period_no - c.period_no));
     } catch (e) { toast.error(formatApiError(e)); }
   }, [yearId]);
   useEffect(() => { load(); }, [load]);
@@ -55,6 +93,7 @@ export default function WorkingDaysHolidaysPage() {
       await api.put(`/school/academic/working-day-policy`, {
         academic_year_id: yearId, working_days: policy.working_days || [],
         half_days: policy.half_days || [], weekly_off: policy.weekly_off || [],
+        half_day_last_period: policy.half_day_last_period || {},
         notes: policy.notes || null,
       });
       toast.success("Working-day policy saved"); load();
@@ -128,6 +167,8 @@ export default function WorkingDaysHolidaysPage() {
                   ))}
                 </div>
               </div>
+              <HalfDayCutoffs policy={policy} bellPeriods={bellPeriods} readonly={readonly}
+                onChange={(d, v) => setPolicy({ ...policy, half_day_last_period: { ...(policy.half_day_last_period || {}), [d]: v } })} />
               <div>
                 <Label className="overline">Notes</Label>
                 <Input value={policy.notes || ""} onChange={e => setPolicy({ ...policy, notes: e.target.value })} className={field} data-testid="wd-notes" />

@@ -88,13 +88,17 @@ function cellInfo(cell, lookups) {
 function GridTable({ grid, lookups, issueCells, onEdit }) {
   const workingDays = grid.working_days?.length ? grid.working_days : ["mon", "tue", "wed", "thu", "fri"];
   const idx = Object.fromEntries((grid.slots || []).map((s) => [`${s.weekday}-${s.period_no}`, s]));
+  const cut = grid.half_day_cutoffs || {};
+  const unset = new Set(grid.half_day_setup_missing || []);
+  const cutLabel = (wd) => grid.bell_schedule.periods.find((p) => p.period_no === cut[wd])?.label || `P${cut[wd]}`;
+  const dayTitle = (wd) => cut[wd] ? `${WEEKDAY_LABELS[wd]} · half, ends ${cutLabel(wd)}` : unset.has(wd) ? `${WEEKDAY_LABELS[wd]} · half (not set)` : WEEKDAY_LABELS[wd];
   return (
     <div className="overflow-x-auto border border-[var(--tinted-grey-200)] bg-white" data-testid="tt-grid-table">
       <table className="min-w-full text-xs">
         <thead>
           <tr className="bg-[var(--tinted-grey-100)]">
             <th className="p-2 text-left font-mono">Period</th>
-            {workingDays.map((wd) => <th key={wd} className="p-2 text-left font-mono">{WEEKDAY_LABELS[wd]}</th>)}
+            {workingDays.map((wd) => <th key={wd} className="p-2 text-left font-mono" data-testid={`tt-day-head-${wd}`}>{dayTitle(wd)}</th>)}
           </tr>
         </thead>
         <tbody>
@@ -111,6 +115,9 @@ function GridTable({ grid, lookups, issueCells, onEdit }) {
                 const cell = idx[key];
                 const info = cellInfo(cell, lookups);
                 const locked = grid.meta?.locked;
+                if ((cut[wd] && p.period_no > cut[wd]) && !cell) {
+                  return <td key={wd} className="p-2 border-l border-[var(--tinted-grey-200)] bg-[var(--tinted-grey-100)] text-[10px] uppercase tracking-widest text-[var(--tinted-grey-500)]" data-testid={`tt-cell-closed-${wd}-${p.period_no}`}>Closed · half day</td>;
+                }
                 return (
                   <td key={wd}
                     className={`p-2 align-top border-l border-[var(--tinted-grey-200)] transition-colors ${locked ? "cursor-not-allowed opacity-60" : "cursor-pointer hover:bg-[var(--tinted-grey-100)]/60"} ${issueCells.has(key) ? "ring-2 ring-inset ring-[var(--accent-red)]" : ""}`}
