@@ -1,0 +1,36 @@
+{
+  "summary": "Frontend E2E for Saturday half-day cutoff on throwaway school TEST_test-hd-52220 (set up through the public API, deleted afterwards; umv-hajipur not touched). Bell: P1(1) P2(2) Break(3) P3(4) P4(5) P5(6). 2 sections, 4 subjects x 7 periods, distinct teachers. All 7 requested flows passed. Calendar: the hd-sat toggle shows the half-day-cutoffs block, and its select lists only teaching periods (P1,P2,P3,P4,P5, no Break). Saving with no cutoff gives the error toast 'Choose the last teaching period for each half-day: Saturday'. Choosing 'Up to P3 (period 4...)' saves and is still there after reload. Generator: with half_day_last_period={} set in Mongo for the test year only, the generator-half-day-setup banner shows, btn-generate-timetable is disabled, and the banner link opens the calendar, which shows half-day-setup-missing. With cutoff restored, Generate gives COMPLETE 56/56, the diagnostics say 'Saturday is a half-day — lessons only up to period 4; period(s) 5, 6 unavailable' for both sections, the Saturday preview has lessons at 1/2/4 only, Friday P6 is filled, and Save as draft works. Master Grid: Sat header reads 'Sat · half, ends P3'; tt-cell-closed-sat-5 and -6 read 'Closed · half day', there is no tt-cell-sat-5/6, and clicking them opens no dialog; Fri P5 opens the editor; Validate passes. Excel review: the downloaded workbook's Saturday A1 contains 'HALF DAY: lessons end after P3', Sat rows 5/6 read 'CLOSED (HALF DAY)' and Friday is normal. Uploading it unchanged gives Valid with 0 changes. Uploading a copy with a lesson in a closed Saturday cell is Blocked with 1 error. Publish: whole-school validate is ready, v1 is published. Today (2026-11-28, a Saturday) shows the today-half-day message and 6 rows in periods 1, 2 and 4 only; Friday shows 10 rows in periods 1, 2, 4, 5, 6. Mobile 390px calendar: no horizontal overflow and the cutoff select fits.",
+  "backend_issues": {"critical": [], "minor": [
+    {"endpoint": "POST /api/v1/school/timetable/review-upload (half-day error message)", "issue": "The error reads 'Saturday P5 · ... ending after period 4'. Here P5 is the period number; that row's bell label is P4, and the period-4 cutoff is labelled P3. The workbook title and Master Grid use bell labels ('after P3'), so the same cell gets two names. Use bell labels in the message."}
+  ]},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Today / Generator preview / Diagnostics", "issues": [
+        "Period names are not consistent. TodayPage shows rows as 'P{period_no}', so the 10:45 lesson shows as 'P4', but the grid and calendar call it P3. The Generator preview does the same ('P4','P5','P6'). The today-half-day text and generator diagnostics say 'period 4' while the calendar and grid say 'ends P3'. Since the bell has a Break, users will be confused about where Saturday ends. Use bell labels everywhere, e.g. 'ends after P3 (11:30)'.",
+        "Generator preview shows Saturday P5/P6 as '—', the same as an empty slot. Show 'Closed' to match the Master Grid."
+      ]},
+      {"screen": "School calendar", "issues": [
+        "The cutoff select trigger (w-[220px]) cuts off the chosen value ('Up to P3 (period 4, ends 11:3…') on desktop and mobile. Widen it or shorten the label.",
+        "The generator banner says 'SAT' while the calendar error says 'Saturday'. Use the same day name in both."
+      ]},
+      {"screen": "Today page", "issues": ["today-date uses the browser's native date input instead of the shadcn calendar (this was already the case)."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/ui_halfday_setup.py"],
+  "action_items": [
+    "Optional polish: use bell labels instead of the raw period number in TodayPage rows, GeneratorResult preview rows, the today-half-day message, the generator half_day_cutoff diagnostic and the review-upload half-day error.",
+    "Optional: show 'Closed' for post-cutoff cells in the generator preview grid.",
+    "Optional: widen half-day-cutoff-<day> SelectTrigger."
+  ],
+  "critical_code_review_comments": [
+    "TimetableGridPage: a legacy slot after the cutoff renders as a normal editable cell (closed only when !cell). That seems intended so it can be removed, but it is not marked as an error until Validate runs. Consider a red ring or badge on it."
+  ],
+  "updated_files": ["/app/backend/tests/ui_halfday_setup.py (new UI setup helper; registers TEST school via public API)"],
+  "success_rate": {"backend": "skipped (frontend only)", "frontend": "100% (7/7 requested flows)"},
+  "seed_data_creation": "TEST_test-hd-52220 (tenant 6b0a87bc276e07cac22dbd20) created and fully deleted: 167 tenant docs plus the tenant record; 0 remaining. umv-hajipur untouched.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "To set up, run `python /app/backend/tests/ui_halfday_setup.py`. It writes ids to /tmp/hd_school.json and starts with Sat off, so the UI can toggle it. Log in with own@<slug>.example.com / SchoolOwner@123 / slug. Wait for login with wait_for_function(!pathname.startsWith('/login')); wait_for_url('**/school**') matched too early. Routes: /school/timetable (grid), /school/timetable/generate, /school/timetable/review, /school/timetable/versions, /school/timetable/today. Clean up by deleting by tenant_id across all collections."
+}

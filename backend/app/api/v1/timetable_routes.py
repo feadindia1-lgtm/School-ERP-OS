@@ -138,7 +138,7 @@ async def _validate_slot_fks(db, tid: str, p: dict) -> dict:
     cut = hd.cutoffs(pol)
     if hd.closed(cut, p["weekday"], p["period_no"]):
         raise HTTPException(status_code=409, detail={"code": "after_half_day_cutoff",
-                            "message": f"{hd.DAY_NAMES[p['weekday']]} is a half-day — lessons are allowed only up to period {cut[p['weekday']]}"})
+                            "message": f"{hd.DAY_NAMES[p['weekday']]} is a half-day — lessons end after {hd.period_name(periods, cut[p['weekday']])}"})
     if p.get("subject_id"):
         if not await db.subjects.find_one({"_id": _oid(p["subject_id"]), "tenant_id": tid}):
             raise HTTPException(status_code=400, detail="subject_id not found")
@@ -281,7 +281,7 @@ async def _validate_section(db, tid: str, yid: str, section_id: str) -> dict:
             issues.append(_issue("error", "half_day_not_configured", f"{where}: {hd.missing_message([s['weekday']])}", **cell))
         elif hd.closed(cut, s["weekday"], s["period_no"]):
             issues.append(_issue("error", "after_half_day_cutoff",
-                                 f"{where}: {hd.DAY_NAMES[s['weekday']]} is a half-day ending after period {cut[s['weekday']]} — remove this lesson", **cell))
+                                 f"{where}: {hd.DAY_NAMES[s['weekday']]} is a half-day ending after {hd.period_name(periods, cut[s['weekday']])} — remove this lesson", **cell))
         if s.get("subject_id") and s["subject_id"] not in subject_ids:
             issues.append(_issue("error", "subject_missing", f"{where}: subject no longer exists", **cell))
         if s.get("room_id") and s["room_id"] not in room_ids:

@@ -67,7 +67,7 @@ export default function GeneratorPage() {
       {halfMissing.length > 0 && (
         <div className="border-l-4 border-[var(--accent-red)] bg-red-50 p-4 text-sm" data-testid="generator-half-day-setup">
           <div className="font-semibold">Half-day setup needed</div>
-          <div className="text-xs mt-1">{halfMissing.map((d) => d.toUpperCase()).join(", ")} {halfMissing.length > 1 ? "are" : "is"} marked as a half-day but has no last teaching period. Generation is blocked until you choose it in{" "}
+          <div className="text-xs mt-1">{halfMissing.map((d) => ({ mon: "Monday", tue: "Tuesday", wed: "Wednesday", thu: "Thursday", fri: "Friday", sat: "Saturday", sun: "Sunday" }[d] || d)).join(", ")} {halfMissing.length > 1 ? "are" : "is"} marked as a half-day but has no last teaching period. Generation is blocked until you choose it in{" "}
             <Link to="/school/academic/calendar" className="underline font-semibold" data-testid="generator-half-day-link">School calendar</Link>.</div>
         </div>
       )}

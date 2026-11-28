@@ -50,6 +50,22 @@ workbook never changes the published timetable and never publishes.
 Every export, upload (accepted or rejected), apply and publish notification is written to the school audit
 log with the user, time, base version, validation outcome and resulting draft.
 
+## Half-days (e.g. Saturday)
+
+- **Setup:** Academic → School calendar. Mark the day as a half-day and pick its **last teaching period**
+  (from the year's bell schedules). Saving a half-day without a last period is rejected. No cutoff is guessed.
+- **Missing setup** (older data marked half-day with no cutoff): the generator shows a setup banner and refuses to
+  run (`half_day_setup_required`); lessons on that day can't be added or published.
+- **Generation** only uses periods up to the cutoff on that day. Later periods are *unavailable*, not free. The
+  run diagnostics list each affected section and day, and `stats.available_periods` counts only real periods.
+- **Master Grid, whole-school validation and publish** reject lessons after the cutoff (`after_half_day_cutoff`).
+- **Excel review:** cells after the cutoff read `CLOSED (HALF DAY)` and are locked; any other value there is a
+  blocking error. A lesson left there from older data is listed as *removed* in the preview.
+- **Exports** (section/teacher PDF and Excel, day-wise PDF) label the day "half day, ends after P3" and grey out
+  closed cells. The daily timetable and proxy runs never treat after-cutoff periods as teaching.
+- **Changing half-days or a cutoff** returns every section to draft (`needs_review_reason: half_day_policy_changed`),
+  makes older review workbooks and generator runs stale, and the timetable must be revalidated before publishing.
+
 ## Tests
 
 `backend/tests/test_tt_review_workbook.py` runs the app in-process against a throw-away database
@@ -58,9 +74,14 @@ log with the user, time, base version, validation outcome and resulting draft.
 ```
 cd backend && python -m pytest tests/test_tt_review_workbook.py -n 0 -q
 cd backend && python -m pytest tests/test_tt_review_workbook_edge.py -n 0 -q
+cd backend && python -m pytest tests/test_tt_half_day.py -q
 ```
+
+`test_tt_half_day.py` also refuses to start unless `MONGO_URL` points at a local MongoDB (`localhost`,
+`127.0.0.1`, `::1`) or a host listed in `TEST_MONGO_ALLOWED_HOSTS`.
 
 Run each isolated-DB file in its own pytest command (each binds the app to its own throw-away database at import).
 
 No database migration is needed: new fields (`free_cells`, `unassigned_cells`, `import_id`) are optional and
-new collections (`timetable_imports`) and indexes are created on startup.
+new collections (`timetable_imports`) and indexes are created on startup. `half_day_last_period` on the
+working-day policy is optional too; schools that already have half-days must pick a cutoff once in School calendar.

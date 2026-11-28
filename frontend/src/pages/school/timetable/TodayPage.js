@@ -14,7 +14,7 @@ function DayRow({ r, mine }) {
   const covered = !!r.substitute_name;
   return (
     <tr className={`border-t border-[var(--tinted-grey-200)] ${r.kind === "proxy_duty" || covered ? "bg-[var(--klein)]/5" : ""}`} data-testid={`daily-row-${r.section_id}-${r.period_no}-${r.kind}`}>
-      <td className="p-2 font-mono whitespace-nowrap">P{r.period_no}<div className="text-[10px] text-[var(--tinted-grey-500)]">{r.start_time}–{r.end_time}</div></td>
+      <td className="p-2 font-mono whitespace-nowrap">{r.period_label || `P${r.period_no}`}<div className="text-[10px] text-[var(--tinted-grey-500)]">{r.start_time}–{r.end_time}</div></td>
       <td className="p-2">{r.section_name}</td>
       <td className="p-2">{r.subject_name || "—"}</td>
       <td className="p-2">
@@ -72,7 +72,7 @@ export default function TodayPage() {
             {day.run && <span className="flex items-center gap-1">Proxy run <StatusPill status={day.run.status} testid="today-run-status" /></span>}
           </div>
           {day.non_working_reason && <div className="text-sm" data-testid="today-non-working">{day.non_working_reason} — no classes scheduled.</div>}
-          {!day.non_working_reason && day.half_day_last_period && <div className="text-xs font-semibold text-amber-700" data-testid="today-half-day">Half day — lessons end after period {day.half_day_last_period}.</div>}
+          {!day.non_working_reason && day.half_day_last_period && <div className="text-xs font-semibold text-amber-700" data-testid="today-half-day">Half day — lessons end after {day.half_day_last_label || `period ${day.half_day_last_period}`}.</div>}
           {!day.non_working_reason && day.half_day_not_configured && <div className="text-xs font-semibold text-[var(--accent-red)]" data-testid="today-half-day-unset">Half day with no last period set — no lessons are scheduled until it is configured in School calendar.</div>}
           {!day.non_working_reason && (day.rows.length ? (
             <div className="overflow-x-auto"><table className="w-full text-xs">

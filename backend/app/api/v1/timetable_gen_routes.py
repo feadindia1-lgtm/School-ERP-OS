@@ -185,8 +185,8 @@ async def _build_problem(db, tid: str, yid: str, mode: str, section_ids: list[st
                 gone = [p for p in teaching if p not in open_p]
                 half_notes.append({"code": "half_day_cutoff", "level": "info", "section_id": sid, "day": d, "last_period": cut[d],
                                    "unavailable_periods": gone,
-                                   "message": f"{ctx_sections[sid]['name']}: {hd.DAY_NAMES[d]} is a half-day — lessons only up to period {cut[d]}; "
-                                              f"period(s) {', '.join(map(str, gone))} unavailable"})
+                                   "message": f"{ctx_sections[sid]['name']}: {hd.DAY_NAMES[d]} is a half-day — lessons end after {hd.period_name(bells[sid].get('periods'), cut[d])}; "
+                                              f"{', '.join(hd.period_name(bells[sid].get('periods'), g).split(' (')[0] for g in gone)} unavailable"})
             available += len(open_p)
             free += [[d, p] for p in open_p if (d, p) not in fixed_by_section.get(sid, set())]
         p_sections.append({"id": sid, "name": ctx_sections[sid]["name"], "free_cells": free})

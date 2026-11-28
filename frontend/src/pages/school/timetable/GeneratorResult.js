@@ -14,6 +14,7 @@ function PreviewGrid({ run, lk, sectionId }) {
   const days = [...new Set(run.placements.map((p) => p.weekday))].sort((a, b) => Object.keys(WEEKDAY_LABELS).indexOf(a) - Object.keys(WEEKDAY_LABELS).indexOf(b));
   const periods = [...new Set(run.placements.map((p) => p.period_no))].sort((a, b) => a - b);
   const at = (d, p) => pl.find((x) => x.weekday === d && x.period_no === p);
+  const cut = run.stats?.half_day_cutoffs || {};
   return (
     <div className="overflow-x-auto" data-testid="generator-preview-grid">
       <table className="w-full text-xs border-collapse">
@@ -24,7 +25,9 @@ function PreviewGrid({ run, lk, sectionId }) {
             {days.map((d) => { const c = at(d, p); return (
               <td key={d} className="p-2 align-top" data-testid={`preview-cell-${d}-${p}`}>
                 {c ? <><div className="font-semibold">{lk.subjectName(c.subject_id)}</div><div className="text-[var(--tinted-grey-500)]">{lk.teacherName(c.teacher_user_id)}</div>
-                  {c.room_id && <div className="font-mono text-[10px]">{lk.roomName(c.room_id)}</div>}</> : <span className="text-[var(--tinted-grey-300)]">—</span>}
+                  {c.room_id && <div className="font-mono text-[10px]">{lk.roomName(c.room_id)}</div>}</> : cut[d] && p > cut[d]
+                  ? <span className="text-[10px] uppercase tracking-widest text-[var(--tinted-grey-500)]" data-testid={`preview-closed-${d}-${p}`}>Closed · half day</span>
+                  : <span className="text-[var(--tinted-grey-300)]">—</span>}
               </td>); })}
           </tr>))}</tbody>
       </table>

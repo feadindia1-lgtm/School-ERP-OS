@@ -120,7 +120,7 @@ function GridTable({ grid, lookups, issueCells, onEdit }) {
                 }
                 return (
                   <td key={wd}
-                    className={`p-2 align-top border-l border-[var(--tinted-grey-200)] transition-colors ${locked ? "cursor-not-allowed opacity-60" : "cursor-pointer hover:bg-[var(--tinted-grey-100)]/60"} ${issueCells.has(key) ? "ring-2 ring-inset ring-[var(--accent-red)]" : ""}`}
+                    className={`p-2 align-top border-l border-[var(--tinted-grey-200)] transition-colors ${locked ? "cursor-not-allowed opacity-60" : "cursor-pointer hover:bg-[var(--tinted-grey-100)]/60"} ${issueCells.has(key) || (cut[wd] && p.period_no > cut[wd]) ? "ring-2 ring-inset ring-[var(--accent-red)]" : ""}`}
                     onClick={() => { if (!locked) onEdit({ weekday: wd, period_no: p.period_no, cell }); }}
                     data-testid={`tt-cell-${wd}-${p.period_no}`}>
                     {!info ? (

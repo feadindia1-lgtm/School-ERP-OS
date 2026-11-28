@@ -26,6 +26,15 @@ def closed(cut: dict, day: str, pno) -> bool:
     return c is not None and int(pno) > c
 
 
+def period_name(periods, pno: int) -> str:
+    """Bell label for a period_no, e.g. 'P3 (ends 11:30)'; periods is a list or {pno: period}."""
+    items = periods.values() if isinstance(periods, dict) else periods or []
+    p = next((x for x in items if x.get("period_no") == pno), None)
+    if not p:
+        return f"period {pno}"
+    return f"{p.get('label') or 'P' + str(pno)}" + (f" (ends {p['end_time']})" if p.get("end_time") else "")
+
+
 def missing_message(days: list[str]) -> str:
     names = ", ".join(DAY_NAMES.get(d, d) for d in days)
     return (f"{names} {'is' if len(days) == 1 else 'are'} marked as a half-day but no last teaching period is set. "

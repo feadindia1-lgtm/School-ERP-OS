@@ -674,6 +674,7 @@ async def daily_schedule(date: str, academic_year_id: str, section_id: str | Non
     pol = await _get_working_policy(db, tid, yid)
     return {"date": date, "weekday": wd, "non_working_reason": reason, "version_no": ver["version_no"] if ver else None,
             "half_day_last_period": hd.cutoffs(pol).get(wd), "half_day_not_configured": wd in hd.missing(pol),
+            "half_day_last_label": hd.period_name([p for b in bells.values() for p in b.get("periods", [])], hd.cutoffs(pol)[wd]) if wd in hd.cutoffs(pol) else None,
             "source": "published_version" if ver else "live_timetable",
             "run": {"id": str(run["_id"]), "status": run["status"], "applied_at": run.get("applied_at")} if run else None,
             "rows": rows}

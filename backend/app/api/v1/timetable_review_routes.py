@@ -252,7 +252,7 @@ def validate_school(ctx: dict, slots: list[dict], unassigned: dict) -> dict:
         if sl["weekday"] in ctx["half_missing"]:
             add(errors, "half_day_not_configured", f"{loc}: {hd.missing_message([sl['weekday']])}", sl)
         elif hd.closed(ctx["cutoffs"], sl["weekday"], pno):
-            add(errors, "after_half_day_cutoff", f"{loc}: {w['day_name']} is a half-day ending after period {ctx['cutoffs'][sl['weekday']]} — remove this lesson", sl)
+            add(errors, "after_half_day_cutoff", f"{loc}: {w['day_name']} is a half-day ending after {hd.period_name(sec['periods'], ctx['cutoffs'][sl['weekday']])} — remove this lesson", sl)
         tu = sl.get("teacher_user_id")
         if sl.get("subject_id") and sl["subject_id"] not in ctx["subjects"]:
             add(errors, "invalid_subject", f"{loc}: subject no longer exists", sl)
@@ -413,7 +413,7 @@ async def upload_review_workbook(academic_year_id: str, request: Request, file: 
         after_cut = teaching and hd.closed(ctx["cutoffs"], day, pno)
         if after_cut:
             if kind not in ("blank", "closed"):
-                parse_errors.append({"code": "after_half_day_cutoff", "message": f"{twb.DAY_NAMES[day]} P{pno} · {sec['name']}: {twb.DAY_NAMES[day]} is a half-day ending after period {ctx['cutoffs'][day]} — this cell must stay {twb.CLOSED}", **loc})
+                parse_errors.append({"code": "after_half_day_cutoff", "message": f"{twb.DAY_NAMES[day]} P{pno} · {sec['name']}: {twb.DAY_NAMES[day]} is a half-day ending after {hd.period_name(sec['periods'], ctx['cutoffs'][day])} — this cell must stay {twb.CLOSED}", **loc})
             elif (sid, day, pno) in base_cells:
                 before = desired.pop((sid, day, pno))
                 d_free[sid].discard(ck); d_un[sid].discard(ck)

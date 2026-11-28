@@ -30,11 +30,11 @@ function HalfDayCutoffs({ policy, bellPeriods, readonly, onChange }) {
           <span className="w-12 text-xs uppercase tracking-widest font-semibold">{WEEKDAY_LABELS[d]}</span>
           <Select value={policy.half_day_last_period?.[d] ? String(policy.half_day_last_period[d]) : ""} disabled={readonly || !bellPeriods.length}
             onValueChange={v => onChange(d, Number(v))}>
-            <SelectTrigger className="rounded-none h-9 w-[220px]" data-testid={`half-day-cutoff-${d}`}><SelectValue placeholder="Choose last period" /></SelectTrigger>
+            <SelectTrigger className="rounded-none h-9 w-full max-w-[300px]" data-testid={`half-day-cutoff-${d}`}><SelectValue placeholder="Choose last period" /></SelectTrigger>
             <SelectContent>
               {bellPeriods.map(p => (
                 <SelectItem key={p.period_no} value={String(p.period_no)} data-testid={`half-day-cutoff-${d}-p${p.period_no}`}>
-                  Up to {p.label || `P${p.period_no}`} (period {p.period_no}{p.end_time ? `, ends ${p.end_time}` : ""})
+                  Up to {p.label || `P${p.period_no}`}{p.end_time ? ` · ends ${p.end_time}` : ""}
                 </SelectItem>
               ))}
             </SelectContent>

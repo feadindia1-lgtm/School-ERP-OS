@@ -319,11 +319,18 @@ User choices: edit via dropdown in each cell; alerts to teachers + class teacher
 - Frontend: `/school/timetable/review` (ReviewWorkbookPage + ReviewPreview), Day-wise matrix option in Download panel, publish notification summary. README documents the workflow.
 - Tests: `tests/test_tt_review_workbook.py` (12) + `_edge.py` (12) run in-process on a throw-away DB (each file in its own pytest command); regressions 66 passed. Testing agent iteration 21. Test schools from 2026-11-18..27 deleted; umv-hajipur untouched. No migration needed.
 
+## Implemented (2026-11-28) — Half-day (Saturday) cutoff everywhere
+- Working-day policy `half_day_last_period: {weekday: last teaching period_no}`; PUT requires it for every half-day and checks it is a teaching period in a bell of the year; GET returns `half_day_setup_missing`. Changing half-days/cutoffs sets all section metas to draft with `needs_review_reason=half_day_policy_changed`.
+- `services/half_day.py` shared helpers. Generator free cells exclude after-cutoff periods; diagnostics `half_day_cutoff` per section/day; `stats.available_periods`; missing cutoff gives 409 `half_day_setup_required` (generate and apply); cutoffs are in the problem hash (old runs go stale).
+- Master Grid slot create/validate and section/whole-school validation reject `after_half_day_cutoff` / `half_day_not_configured`. Excel review: `CLOSED (HALF DAY)` locked cells, edits there rejected, legacy lesson there shown as removed, half-day signature in meta (stale on change). Exports/day PDF label the short day. `published_slots`, for-date and absences drop after-cutoff slots.
+- UI: School calendar cutoff selects, generator setup banner (Generate disabled), Master Grid closed cells, generator preview closed cells, Today half-day note.
+- Tests: `tests/test_tt_half_day.py` (10, isolated DB, refuses non-local MONGO_URL). Testing agent iteration 22: 7/7 UI flows passed; its polish notes (bell labels, preview closed cells, select width, day names) were applied afterwards.
+
 ## Backlog
 - P1: Prompt 8 Fees & Billing (will replace manual fee-received marking with real receipts).
 - P1: Platform audit-log `action` filter plus showing the `reason` (from earlier).
 - P2: Communications module to deliver `outbox_events` by SMS/WhatsApp/email; email/SMS of applicant links (Prompt 15).
-- P2: Half-day bell schedules in the generator; teacher consecutive-period limits; drag-to-swap on the generated preview.
+- P2: Separate half-day bell timings (different period times on half-days); teacher consecutive-period limits; drag-to-swap on the generated preview.
 - Note: new schools default to UTC until a timezone is set on Proxy rules.
 - Note: each school's public form is enabled by default. Disable it in Admissions → Online Form if it isn't wanted yet.
 
