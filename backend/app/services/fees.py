@@ -1,0 +1,355 @@
+"""Fees & Billing core: money, schedules, concessions, sibling rule, late fees, ledger and demand maintenance.
+
+All amounts are integers in the currency's minor unit (e.g. paise). Percent values are plain numbers (12.5 = 12.5%).
+"""
+import calendar
+from datetime import date, datetime, timezone
+from decimal import ROUND_HALF_UP, Decimal
+
+from bson import ObjectId
+from fastapi import HTTPException
+
+CURRENCIES = {"INR": 2, "USD": 2, "EUR": 2, "GBP": 2, "AED": 2, "SAR": 2, "QAR": 2, "OMR": 3, "KWD": 3, "BHD": 3,
+              "NPR": 2, "BDT": 2, "LKR": 2, "PKR": 2, "SGD": 2, "MYR": 2, "AUD": 2, "CAD": 2, "NZD": 2, "ZAR": 2,
+              "KES": 2, "NGN": 2, "JPY": 0}
+FREQUENCIES = ["one_time", "monthly", "quarterly", "half_yearly", "annual", "custom"]
+METHODS = ["cash", "cheque", "demand_draft", "bank_transfer", "upi", "card_pos", "other"]
+REFUND_METHODS = ["cash", "cheque", "bank_transfer", "upi", "other"]
+DEFAULT_APPROVER_ROLES = ["school_owner", "principal", "school_admin"]
+DEFAULT_SIBLING = {"enabled": False, "family_basis": "family_id", "require_active": True, "same_academic_year": True,
+                   "order": "eldest_first", "eligible_from_rank": 2, "type": "percent", "value": 0,
+                   "fee_head_ids": [], "stackable": False}
+
+
+def err(status: int, code: str, message: str, **extra):
+    raise HTTPException(status_code=status, detail={"code": code, "message": message, **extra})
+
+
+def now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def oid(v: str) -> ObjectId:
+    try:
+        return ObjectId(v)
+    except Exception:
+        err(404, "not_found", "Record not found")
+
+
+def out(d: dict | None) -> dict | None:
+    if d is None:
+        return None
+    d = {k: v for k, v in d.items()}
+    d["id"] = str(d.pop("_id"))
+    for k, v in list(d.items()):
+        if isinstance(v, datetime):
+            d[k] = v.isoformat()
+    return d
+
+
+def pct(amount: int, value) -> int:
+    return int((Decimal(amount) * Decimal(str(value)) / Decimal(100)).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+
+
+def parse_date(s: str) -> date:
+    try:
+        return date.fromisoformat(s[:10])
+    except Exception:
+        err(422, "invalid_date", f"Invalid date: {s}")
+
+
+# ---------------- schedules ----------------
+def _due(y: int, m: int, day: int) -> str:
+    return date(y, m, min(max(day, 1), calendar.monthrange(y, m)[1])).isoformat()
+
+
+def schedule_periods(freq: str, year_start: str, year_end: str, due_day: int = 10, custom: list | None = None) -> list[dict]:
+    """Billing periods for one academic year: [{key, label, due_date, amount?}] (amount only for custom)."""
+    s, e = parse_date(year_start), parse_date(year_end)
+    months = []
+    y, m = s.year, s.month
+    while (y, m) <= (e.year, e.month):
+        months.append((y, m)); m += 1
+        if m == 13: y, m = y + 1, 1
+    if freq == "custom":
+        rows, seen = [], set()
+        for c in custom or []:
+            k = str(c.get("key") or "").strip()
+            d = parse_date(c.get("due_date") or "")
+            if not k or k in seen:
+                err(422, "invalid_schedule", "Custom schedule needs a unique key per installment")
+            if not (s <= d <= e):
+                err(422, "invalid_schedule", f"Installment {k} due date {d} is outside the academic year")
+            seen.add(k)
+            rows.append({"key": k, "label": c.get("label") or k, "due_date": d.isoformat(),
+                         **({"amount": int(c["amount"])} if c.get("amount") is not None else {})})
+        if not rows:
+            err(422, "invalid_schedule", "Custom schedule needs at least one installment")
+        return sorted(rows, key=lambda r: r["due_date"])
+    if freq == "monthly":
+        return [{"key": f"{y}-{m:02d}", "label": date(y, m, 1).strftime("%b %Y"), "due_date": _due(y, m, due_day)} for y, m in months]
+    step = {"quarterly": 3, "half_yearly": 6}.get(freq)
+    if step:
+        tag = "Q" if step == 3 else "H"
+        return [{"key": f"{tag}{i + 1}", "label": f"{'Quarter' if step == 3 else 'Half'} {i + 1} ({date(*months[j], 1).strftime('%b %Y')})",
+                 "due_date": _due(*months[j], due_day)} for i, j in enumerate(range(0, len(months), step))]
+    if freq in ("annual", "one_time"):
+        return [{"key": "ANNUAL" if freq == "annual" else "ONCE", "label": "Annual" if freq == "annual" else "One-time",
+                 "due_date": _due(*months[0], due_day)}]
+    err(422, "invalid_frequency", f"Unknown billing frequency {freq}")
+
+
+# ---------------- concessions ----------------
+def concession_applies(c: dict, head_id: str, due_date: str) -> bool:
+    if c.get("status") != "approved":
+        return False
+    if c.get("fee_head_ids") and head_id not in c["fee_head_ids"]:
+        return False
+    if c.get("effective_from") and due_date < c["effective_from"]:
+        return False
+    if c.get("effective_to") and due_date > c["effective_to"]:
+        return False
+    return True
+
+
+def concession_amount(c: dict, gross: int) -> int:
+    return min(gross, pct(gross, c["value"]) if c["type"] == "percent" else int(c["value"]))
+
+
+def compute_discount(gross: int, head_id: str, due_date: str, concessions: list[dict]) -> tuple[int, list[dict]]:
+    """Stackable concessions add up; a non-stackable one is used alone. The larger of the two options wins; never > gross."""
+    lines = [{"concession_id": c.get("id"), "kind": c["kind"], "name": c["name"], "stackable": bool(c.get("stackable")),
+              "amount": concession_amount(c, gross)} for c in concessions if concession_applies(c, head_id, due_date)]
+    lines = [ln for ln in lines if ln["amount"] > 0]
+    stack = [ln for ln in lines if ln["stackable"]]
+    solo = max((ln for ln in lines if not ln["stackable"]), key=lambda ln: ln["amount"], default=None)
+    stack_total = min(gross, sum(ln["amount"] for ln in stack))
+    if solo and solo["amount"] > stack_total:
+        return solo["amount"], [solo]
+    return stack_total, stack
+
+
+def sibling_concession(rule: dict, rank: int | None) -> dict | None:
+    """Rule-based sibling concession for a child at `rank` (1 = first child in the school's chosen order)."""
+    if not rule.get("enabled") or rank is None or rank < int(rule.get("eligible_from_rank") or 2) or not rule.get("value"):
+        return None
+    return {"id": None, "kind": "sibling", "name": f"Sibling discount (child {rank})", "type": rule["type"], "value": rule["value"],
+            "fee_head_ids": rule.get("fee_head_ids") or [], "stackable": bool(rule.get("stackable")), "status": "approved"}
+
+
+async def sibling_ranks(db, tid: str, yid: str, rule: dict, student_ids: list[str]) -> dict[str, int]:
+    """Rank each requested student within their family by date of birth, per the school's sibling rule."""
+    if not rule.get("enabled"):
+        return {}
+    studs = {str(s["_id"]): s for s in await db.students.find({"tenant_id": tid, "_id": {"$in": [ObjectId(x) for x in student_ids]}}).to_list(20000)}
+    fam_of: dict[str, str] = {}
+    if rule.get("family_basis") == "fee_guardian":
+        links = await db.student_guardians.find({"tenant_id": tid, "has_fee_responsibility": True}).to_list(50000)
+        g_of = {}
+        for ln in sorted(links, key=lambda x: (not x.get("is_primary"), x.get("guardian_id"))):
+            g_of.setdefault(ln["student_id"], ln["guardian_id"])
+        groups: dict[str, list[str]] = {}
+        for s, g in g_of.items():
+            groups.setdefault(g, []).append(s)
+        for sid in student_ids:
+            if sid in g_of:
+                fam_of[sid] = "g:" + g_of[sid]
+        members = {k: v for k, v in groups.items()}
+        member_ids = {sid for v in members.values() for sid in v}
+        pool = {str(s["_id"]): s for s in await db.students.find({"tenant_id": tid, "_id": {"$in": [ObjectId(x) for x in member_ids]}}).to_list(50000)}
+        fam_members = {"g:" + k: [pool[x] for x in v if x in pool] for k, v in members.items()}
+    else:
+        fids = {s.get("family_id") for s in studs.values() if s.get("family_id")}
+        for sid, s in studs.items():
+            if s.get("family_id"):
+                fam_of[sid] = s["family_id"]
+        fam_members = {}
+        for s in await db.students.find({"tenant_id": tid, "family_id": {"$in": list(fids)}}).to_list(50000):
+            fam_members.setdefault(s["family_id"], []).append(s)
+    enrolled = None
+    if rule.get("same_academic_year", True):
+        enrolled = set(await year_enrollments(db, tid, yid))
+    ranks = {}
+    for sid, fam in fam_of.items():
+        kids = [k for k in fam_members.get(fam, [])
+                if (not rule.get("require_active", True) or k.get("status") == "ACTIVE")
+                and (enrolled is None or str(k["_id"]) in enrolled)]
+        if len(kids) < 2:
+            continue
+        dated = sorted([k for k in kids if k.get("date_of_birth")], key=lambda k: (k["date_of_birth"], str(k["_id"])),
+                       reverse=rule.get("order") == "youngest_first")
+        kids = dated + sorted([k for k in kids if not k.get("date_of_birth")], key=lambda k: str(k["_id"]))
+        ids = [str(k["_id"]) for k in kids]
+        if sid in ids:
+            ranks[sid] = ids.index(sid) + 1
+    return ranks
+
+
+# ---------------- late fees ----------------
+def late_fee_target(rule: dict | None, demand: dict, as_of: str) -> int:
+    if not rule or not rule.get("enabled"):
+        return 0
+    base_due = demand["gross"] - demand["discount"] + demand.get("adjustment_total", 0)
+    if base_due - demand["paid"] <= 0:
+        return 0
+    late_days = (parse_date(as_of) - parse_date(demand["due_date"])).days - int(rule.get("grace_days") or 0)
+    if late_days <= 0:
+        return 0
+    v = rule.get("value") or 0
+    target = {"flat": int(v), "percent": pct(max(base_due, 0), v), "per_day": int(v) * late_days}.get(rule.get("type"), 0)
+    if rule.get("cap") is not None:
+        target = min(target, int(rule["cap"]))
+    return max(target, 0)
+
+
+# ---------------- demands + ledger ----------------
+def demand_status(d: dict) -> str:
+    if d["outstanding"] > 0:
+        return "partially_paid" if d["paid"] > 0 else "due"
+    return "paid" if d["paid"] > 0 else "waived"
+
+
+async def refresh_status(db, demand_id) -> dict:
+    d = await db.fee_demands.find_one({"_id": demand_id})
+    st = demand_status(d)
+    if st != d.get("status"):
+        await db.fee_demands.update_one({"_id": demand_id}, {"$set": {"status": st}})
+        d["status"] = st
+    return d
+
+
+async def bump_demand(db, tid: str, demand_id, *, net_delta: int = 0, paid_delta: int = 0, fields: dict | None = None,
+                      require_outstanding: int | None = None, match: dict | None = None) -> dict | None:
+    """Atomically change a demand's totals. paid/net deltas move `outstanding`; returns None if the guard fails."""
+    q = {"_id": demand_id, "tenant_id": tid, **(match or {})}
+    if require_outstanding is not None:
+        q["outstanding"] = {"$gte": require_outstanding}
+    inc = {"outstanding": net_delta - paid_delta, "net": net_delta, "paid": paid_delta}
+    for k, v in (fields or {}).items():
+        inc[k] = inc.get(k, 0) + v
+    res = await db.fee_demands.update_one(q, {"$inc": {k: v for k, v in inc.items() if v}, "$set": {"updated_at": now()}})
+    if not res.matched_count:
+        return None
+    return await refresh_status(db, demand_id)
+
+
+async def post_ledger(db, tid: str, user: dict | None, *, student_id: str, academic_year_id: str | None, enrollment_id: str | None,
+                      entry_type: str, debit: int = 0, credit: int = 0, description: str, family_id: str | None = None,
+                      demand_id: str | None = None, payment_id: str | None = None, ref_id: str | None = None,
+                      fee_head_id: str | None = None, entry_date: str | None = None) -> None:
+    await db.fee_ledger.insert_one({
+        "tenant_id": tid, "student_id": student_id, "academic_year_id": academic_year_id, "enrollment_id": enrollment_id,
+        "family_id": family_id, "entry_type": entry_type, "debit": int(debit), "credit": int(credit), "description": description,
+        "demand_id": demand_id, "payment_id": payment_id, "ref_id": ref_id, "fee_head_id": fee_head_id,
+        "entry_date": entry_date or now().date().isoformat(), "created_at": now(),
+        "created_by": (user or {}).get("id"), "created_by_name": (user or {}).get("full_name")})
+
+
+async def get_settings(db, tid: str) -> dict:
+    s = await db.fee_settings.find_one({"tenant_id": tid}) or {}
+    return {"currency": s.get("currency"), "currency_locked": bool(s.get("currency_locked")),
+            "approval_threshold": s.get("approval_threshold"), "approver_roles": s.get("approver_roles") or DEFAULT_APPROVER_ROLES,
+            "receipt_prefix": s.get("receipt_prefix") or "RCPT", "default_late_fee": s.get("default_late_fee"),
+            "sibling": {**DEFAULT_SIBLING, **(s.get("sibling") or {})}, "updated_at": s.get("updated_at")}
+
+
+def needs_approval(st: dict, amount: int) -> bool:
+    t = st.get("approval_threshold")
+    return t is None or amount > int(t)
+
+
+def assert_approver(st: dict, user: dict, requested_by: str | None, what: str) -> None:
+    if user.get("role") not in st["approver_roles"]:
+        err(403, "not_an_approver", f"Your role cannot approve {what}. Approver roles: {', '.join(st['approver_roles'])}")
+    if requested_by and requested_by == user["id"]:
+        err(403, "same_person", f"The person who requested this {what} cannot approve it")
+
+
+
+def money(amount: int, currency: str | None) -> str:
+    dp = CURRENCIES.get(currency or "", 2)
+    v = Decimal(amount) / (Decimal(10) ** dp)
+    return f"{currency or ''} {v:,.{dp}f}".strip()
+
+
+def head_applies(head: dict, enrollment: dict) -> bool:
+    if head.get("applicable_student_ids") and enrollment["student_id"] not in head["applicable_student_ids"]:
+        return False
+    if head.get("applicable_class_ids") and enrollment.get("class_id") not in head["applicable_class_ids"]:
+        return False
+    return True
+
+
+async def year_enrollments(db, tid: str, yid: str, student_ids: list[str] | None = None, active_only: bool = True) -> dict[str, dict]:
+    """Enrollments for an academic year keyed by student_id, matched by year id or (older records) year name,
+    with class_id / section_id resolved from names when the record predates the academic FKs."""
+    year = await db.academic_years.find_one({"_id": oid(yid), "tenant_id": tid})
+    if not year:
+        err(404, "not_found", "Academic year not found")
+    q = {"tenant_id": tid, "$or": [{"academic_year_id": yid}, {"academic_year_id": None, "academic_year": year["name"]}]}
+    if active_only:
+        q["enrollment_status"] = "active"
+    if student_ids is not None:
+        q["student_id"] = {"$in": list(student_ids)}
+    rows = await db.student_enrollments.find(q).to_list(50000)
+    classes = {c["name"].strip().lower(): str(c["_id"]) for c in await db.academic_classes.find({"tenant_id": tid, "academic_year_id": yid}).to_list(500)}
+    sections = {(s["class_id"], s["name"].strip().lower()): str(s["_id"])
+                for s in await db.academic_sections.find({"tenant_id": tid, "academic_year_id": yid}).to_list(2000)}
+    out = {}
+    for e in rows:
+        e["class_id"] = e.get("class_id") or classes.get((e.get("class_name") or "").strip().lower())
+        e["section_id"] = e.get("section_id") or sections.get((e.get("class_id"), (e.get("section") or "").strip().lower()))
+        out[e["student_id"]] = e
+    return out
+
+
+async def expected_items(db, tid: str, yid: str, student_ids: list[str] | None = None) -> tuple[list[dict], list[dict]]:
+    """Every (student, fee head, billing period) the school's setup says should be billed this year.
+
+    Returns (items, skipped). Item: student_id, enrollment, head, source, source_id, period{key,label,due_date}, gross.
+    """
+    year = await db.academic_years.find_one({"_id": oid(yid), "tenant_id": tid})
+    if not year:
+        err(404, "not_found", "Academic year not found")
+    enrolls = await year_enrollments(db, tid, yid, student_ids)
+    heads = {str(h["_id"]): h for h in await db.fee_heads.find({"tenant_id": tid}).to_list(2000)}
+    items, skipped = [], []
+
+    def add(enr, head, source, source_id, periods, amount, extra=None):
+        for p in periods:
+            gross = int(p.get("amount", amount))
+            if gross > 0:
+                items.append({"student_id": enr["student_id"], "enrollment": enr, "head": head, "source": source,
+                              "source_id": source_id, "period": p, "gross": gross, **(extra or {})})
+
+    aq = {"tenant_id": tid, "academic_year_id": yid, "status": "active", "student_id": {"$in": list(enrolls)}}
+    assigns = await db.fee_assignments.find(aq).to_list(50000)
+    structs = {str(s["_id"]): s for s in await db.fee_structures.find(
+        {"tenant_id": tid, "_id": {"$in": list({oid(a["structure_id"]) for a in assigns})}}).to_list(2000)}
+    for a in assigns:
+        st, enr = structs.get(a["structure_id"]), enrolls[a["student_id"]]
+        if not st or st.get("status") != "active":
+            continue
+        for it in st.get("items", []):
+            head = heads.get(it["fee_head_id"])
+            if not head or not head.get("is_active", True):
+                skipped.append({"student_id": a["student_id"], "fee_head_id": it["fee_head_id"], "reason": "fee_head_inactive"})
+                continue
+            if not head_applies(head, enr):
+                continue
+            freq = it.get("frequency") or head["frequency"]
+            periods = schedule_periods(freq, year["start_date"], year["end_date"], it.get("due_day") or head.get("due_day") or 10,
+                                       it.get("custom_schedule") or head.get("custom_schedule"))
+            add(enr, head, "structure", a["structure_id"], periods, it["amount"])
+    subs = await db.fee_transport_subscriptions.find({"tenant_id": tid, "academic_year_id": yid, "status": "active",
+                                                      "student_id": {"$in": list(enrolls)}}).to_list(50000)
+    for s in subs:
+        head = heads.get(s["fee_head_id"])
+        if not head or not head.get("is_active", True):
+            skipped.append({"student_id": s["student_id"], "fee_head_id": s["fee_head_id"], "reason": "fee_head_inactive"})
+            continue
+        periods = schedule_periods(head["frequency"], year["start_date"], year["end_date"], head.get("due_day") or 10, head.get("custom_schedule"))
+        periods = [p for p in periods if p["due_date"] >= s["start_date"] and (not s.get("end_date") or p["due_date"] <= s["end_date"])]
+        add(enrolls[s["student_id"]], head, "transport", str(s["_id"]), periods, s["amount"],
+            {"service": {"route_id": s["route_id"], "route_name": s.get("route_name"), "stop_name": s["stop_name"]}})
+    return items, skipped

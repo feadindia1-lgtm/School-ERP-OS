@@ -47,6 +47,10 @@ import VersionsPage from "@/pages/school/timetable/VersionsPage";
 import DailyRunsPage from "@/pages/school/timetable/DailyRunsPage";
 import TodayPage from "@/pages/school/timetable/TodayPage";
 import ReviewWorkbookPage from "@/pages/school/timetable/ReviewWorkbookPage";
+import FeeSetupPage from "@/pages/school/fees/FeeSetupPage";
+import FeeCollectPage from "@/pages/school/fees/FeeCollectPage";
+import FeeReportsPage from "@/pages/school/fees/FeeReportsPage";
+import { FeeBillingPage, FeeApprovalsPage } from "@/pages/school/fees/FeeBillingPages";
 import FollowupsPage from "@/pages/school/FollowupsPage";
 import AdmissionFormConfigPage from "@/pages/school/AdmissionFormConfigPage";
 import PublicApplyPage from "@/pages/apply/PublicApplyPage";
@@ -135,6 +139,11 @@ export default function App() {
               <Route path="timetable/daily-runs" element={<DailyRunsPage />} />
               <Route path="timetable/today" element={<TodayPage />} />
               <Route path="timetable/review" element={<ReviewWorkbookPage />} />
+              <Route path="fees/setup" element={<FeeSetupPage />} />
+              <Route path="fees/billing" element={<FeeBillingPage />} />
+              <Route path="fees/collect" element={<FeeCollectPage />} />
+              <Route path="fees/approvals" element={<FeeApprovalsPage />} />
+              <Route path="fees/reports" element={<FeeReportsPage />} />
             </Route>
 
             <Route path="*" element={<Navigate to="/" replace />} />

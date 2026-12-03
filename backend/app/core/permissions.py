@@ -201,6 +201,22 @@ TIMETABLE_PERMISSIONS = {
     P_PROXY_VIEW, P_PROXY_MANAGE, P_PROXY_APPROVE, P_PROXY_CONFIG,
 }
 
+# Fees & Billing (Prompt 8). fees.collect / fees.refund (refund request) already exist above.
+P_FEES_VIEW = "fees.view"
+P_FEES_SETUP = "fees.setup"
+P_FEES_DEMAND_GENERATE = "fees.demand.generate"
+P_FEES_PAYMENT_REVERSE = "fees.payment.reverse"
+P_FEES_DISCOUNT_MANAGE = "fees.discount.manage"
+P_FEES_DISCOUNT_APPROVE = "fees.discount.approve"
+P_FEES_ADJUST = "fees.adjust"
+P_FEES_REFUND_APPROVE = "fees.refund.approve"
+P_FEES_REPORT_VIEW = "fees.report.view"
+FEES_PERMISSIONS = {
+    P_FEES_VIEW, P_FEES_SETUP, P_FEES_DEMAND_GENERATE, P_FEES_COLLECT, P_FEES_PAYMENT_REVERSE,
+    P_FEES_DISCOUNT_MANAGE, P_FEES_DISCOUNT_APPROVE, P_FEES_ADJUST, P_FEES_REFUND, P_FEES_REFUND_APPROVE,
+    P_FEES_REPORT_VIEW,
+}
+
 CRM_PERMISSIONS = {
     P_CRM_MANAGE, P_CRM_CONVERT, P_CRM_VIEW, P_CRM_CREATE, P_CRM_UPDATE,
     P_CRM_DELETE, P_CRM_ASSIGN, P_CRM_ACTIVITY_CREATE, P_CRM_ACTIVITY_VIEW,
@@ -239,6 +255,8 @@ ALL_PERMISSIONS = [
     *sorted(ATTENDANCE_PERMISSIONS),
     # Timetable + Proxy
     *sorted(TIMETABLE_PERMISSIONS),
+    # Fees & Billing
+    *sorted(FEES_PERMISSIONS - {P_FEES_COLLECT, P_FEES_REFUND}),
 ]
 
 # --- Role → Permissions ---------------------------------------------------
@@ -272,6 +290,7 @@ _SCHOOL_ADMIN_BASE = {
     *STAFF_PERMISSIONS,
     *ATTENDANCE_PERMISSIONS,
     *TIMETABLE_PERMISSIONS,
+    *FEES_PERMISSIONS,
 }
 
 ROLE_PERMISSIONS: dict[str, set[str]] = {
@@ -285,6 +304,8 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         P_FEES_COLLECT, P_FEES_REFUND, P_STUDENT_VIEW,
         # Accountants may VIEW admission status for fees follow-up — read-only.
         P_ADMISSION_VIEW,
+        P_ACADEMIC_VIEW, P_STUDENT_FAMILY_VIEW, P_FAMILY_VIEW,
+        *(FEES_PERMISSIONS - {P_FEES_DISCOUNT_APPROVE}),
     },
     ROLE_HR_OFFICER: {
         P_SCHOOL_VIEW, P_USER_VIEW, P_PAYROLL_PROCESS, *STAFF_PERMISSIONS,

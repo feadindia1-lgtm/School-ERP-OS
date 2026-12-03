@@ -143,6 +143,19 @@ export default function SchoolShell() {
               </div>
             </div>
 
+            {can("fees.view") && (
+              <div>
+                <div className="overline px-3 mb-2 text-[9px]">Fees</div>
+                <div className="space-y-1">
+                  {can("fees.collect") && <SidebarLink to="/school/fees/collect" icon={Coins} label="Collect & accounts" testid="sch-nav-fees-collect" />}
+                  {can("fees.demand.generate") && <SidebarLink to="/school/fees/billing" icon={Lightning} label="Billing" testid="sch-nav-fees-billing" />}
+                  {(can("fees.discount.approve") || can("fees.refund.approve")) && <SidebarLink to="/school/fees/approvals" icon={ShieldCheck} label="Approvals" testid="sch-nav-fees-approvals" />}
+                  {can("fees.report.view") && <SidebarLink to="/school/fees/reports" icon={ChartLineUp} label="Reports" testid="sch-nav-fees-reports" />}
+                  {can("fees.setup") && <SidebarLink to="/school/fees/setup" icon={Gear} label="Fee setup" testid="sch-nav-fees-setup" />}
+                </div>
+              </div>
+            )}
+
             <div>
               <div className="overline px-3 mb-2 text-[9px]">Administration</div>
               <div className="space-y-1">
