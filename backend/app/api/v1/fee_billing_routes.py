@@ -204,7 +204,7 @@ async def _plan_allocations(db, tid, student_id, yid, amount, allocations: list[
         if not d or a.demand_id in seen:
             F.err(422, "invalid_allocation", "Each allocation must be an open demand of this student, listed once")
         if a.amount > d["outstanding"]:
-            F.err(422, "over_allocation", f"{d['fee_head_name']} {d['period_label']}: only {d['outstanding']} is outstanding")
+            F.err(422, "over_allocation", f"{d['fee_head_name']} {d['period_label']}: only {F.money(d['outstanding'], d.get('currency'))} is outstanding")
         seen.add(a.demand_id); plan.append({"demand": d, "amount": a.amount})
     if sum(p["amount"] for p in plan) > amount:
         F.err(422, "over_allocation", "Allocations add up to more than the amount received")

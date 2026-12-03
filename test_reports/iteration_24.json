@@ -1,0 +1,42 @@
+{
+  "summary": "Retest of the iteration 23 fixes for Prompt 8 Fees & Billing, run on a throwaway TEST school (test-fee-ui24-69092, now deleted) through the public URL with Playwright, plus a few direct API checks. All 8 requested items PASS. (1) Approvals: Approve and Reject open fee-action-dialog. Cancel, Escape and the X button all leave the item pending (confirmed after a reload). Submit with a note rejected the waiver; Submit with no note approved the concession and the refund (checked through the API: rejected / approved / approved). No native prompts appear. (2) Collect dialogs: Adjust has dialog-kind with 3 options; Refund has dialog-method with 5 options and a refund date defaulting to the local date; Concession has dialog-kind and dialog-type. Submit stays disabled until every required field is filled. Cancel and Escape change nothing, and fields reset when a dialog reopens. An API error (waiver above the outstanding amount) shows a toast and keeps the dialog open. Reverse works. The Requests & approvals panel lists APPLIED, PENDING, REQUESTED and FAILED items, with an explanation on the failed waiver (set up so it returned 409 demand_changed). (3) At 390px all 7 total labels fit their cells and the page has no horizontal overflow. Discounts shows INR 0.00 or INR 5,000.00, never -0.00. (4) Billing up-to, late-as-of, pay-date and the refund date all default to the browser's local date. The backend follows tenant.timezone: under Etc/GMT+12 a payment dated with the UTC date gets 422 future_date, while that zone's own date gets 201. Under Pacific/Kiritimati the payment gets 201. Late fees as_of the UTC date get 422 under GMT-12. (5) Fee setup: the category field is blank, and Save stays disabled until it is filled. The approver chips are only School owner, Principal and School admin. PUT settings with ['accountant'], ['principal','teacher'] or [] returns 422 invalid_roles, and the UI shows that error as a toast. The transport row shows 'TESTElder Kid'. (6) A teacher opening /school/fees/collect sees fees-no-access. (7) A family payment with an over-allocated or other-student share returns 422 (over_allocation / invalid_allocation), and neither child gets a new payment. A valid split gives 2 receipts. (8) Regression: issuing demands (4 new, then 0 new / 25 already issued), recording a payment, receipt PDF download, dues and collections totals, collections CSV and family collect in the UI all work.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/v1/school/fees/heads", "issue": "When category is left out of the request it still silently defaults to 'tuition' (an empty string correctly returns 422). The UI now requires a category, but the API default should be removed or set to null."},
+      {"endpoint": "POST /payments, /families/{id}/payments (over_allocation)", "issue": "The error message uses raw paise, e.g. 'Annual Annual: only 500000 is outstanding'. The user sees this in a toast; format it as currency."},
+      {"endpoint": "settings/approvals errors", "issue": "Top-level error.code is the generic 'http_error' (or 'conflict'); the specific code is only in details.code. This is cosmetic."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "FeeSetupPage transport End subscription (line 265)", "issue": "Still uses window.prompt, and its default is new Date().toISOString() (a UTC date), unlike the other date defaults, which now use todayLocal(). Cancel does abort here, but it should use ActionDialog with todayLocal().", "selector": "[data-testid^=sub-row-] End button", "priority": "LOW"}
+    ],
+    "integration_issues": [
+      {"flow": "Teacher opens other fee pages directly", "issue": "The fees-no-access banner shows on every fee page, but approvals, setup, billing and reports also fire duplicated 'Missing permission(s): fees.view' (and fees.report.view) toasts. The page shell (tabs, student search, year select) still renders under the banner. Skip the data loads when ctx.denied, or render only NoAccess.", "affected_selectors": ["[data-testid=fees-no-access]"]}
+    ],
+    "design_issues": [
+      {"screen": "Collect: Requests & approvals", "issues": ["The 'failed' status has no entry in STATUS_CLS, so its pill is plain grey; make it red like rejected.", "After an increase, the toast reads 'Adjustment saved (pending if approval is needed)' even though increases never need approval."]},
+      {"screen": "Collect: student account actions", "issues": ["The Reverse button shows on a payment that has refunds, and clicking it only then shows the error 'This payment has refunds; it cannot also be reversed'. Hide or disable it when refunded_total > 0."]},
+      {"screen": "Collect: demands table (desktop)", "issues": ["The 'OUTSTANDING' and 'STATUS' headers run together with no gap between them."]}
+    ]
+  },
+  "test_report_links": [],
+  "action_items": [
+    "Optional: send a teacher straight to NoAccess on fee pages so the duplicated permission toasts stop.",
+    "Optional: replace window.prompt for ending a transport subscription with ActionDialog plus todayLocal().",
+    "Optional: remove the 'tuition' default for category on POST /fees/heads.",
+    "Optional: show amounts in error messages as currency instead of paise; add a red style for 'failed'; hide Reverse on refunded payments."
+  ],
+  "critical_code_review_comments": [
+    "ActionDialog is sound: required fields gate Submit, onClose runs only after a successful submit, errors show a toast and keep the dialog open, and its values reset each time it opens.",
+    "Family pre-validation runs _plan_allocations for every share before recording anything. That covers validation errors, but the check and the writes are not atomic: a concurrent payment between them could still leave a partial family payment. Acceptable for MVP.",
+    "PaymentForm sets max={todayLocal()} from the browser's date, while the server checks against the school's timezone. If the browser and the school are in different zones, they can disagree near midnight; the server error is shown, so this is low impact."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "not in scope (spot API checks all as expected)", "frontend": "100% of requested retest items"},
+  "seed_data_creation": "Created TEST school test-fee-ui24-69092 (tenant 6b1137a67a7473f6cae2d27e) with owner, accountant, principal, teacher, 3 students, a family and fee data via /tmp/fee_ui_setup.py. Deleted afterwards: 209 tenant-scoped docs plus the tenant itself; 0 docs remain. No files were written to backend/tests.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Use /tmp/fee_ui_setup.py (it may not persist) to build a TEST school; it writes ids to /tmp/fee_ui.json. On the login page fill email, then password, then login-tenant-slug, click submit and wait about 4s. Dialogs use data-testids fee-action-dialog, dialog-<fieldkey>, dialog-submit and dialog-cancel; Select options are [role=option]. Idempotency keys need at least 8 characters. Change tenant timezone with PUT /api/v1/school/proxy/config {timezone} as owner. Delete the test tenant by tenant_id at the end."
+}

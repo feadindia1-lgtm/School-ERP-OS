@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { F, PageHead, Panel, Pill, downloadFile, useFeeContext } from "./feeShared";
+import { F, NoAccess, PageHead, Panel, Pill, downloadFile, useFeeContext } from "./feeShared";
 
 const ALL = "__all";
 
@@ -98,6 +98,7 @@ function Collections({ ctx, lk }) {
 export default function FeeReportsPage() {
   const ctx = useFeeContext();
   const lk = useLookups(ctx.yearId);
+  if (ctx.denied) return <NoAccess />;
   return (
     <div className="space-y-6" data-testid="fee-reports-page">
       <PageHead title="Fee reports" sub="Dues and collections by year, class, section, fee head, family and status." ctx={ctx} />

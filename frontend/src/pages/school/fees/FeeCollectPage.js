@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { ActionDialog, F, PageHead, Panel, Pill, StudentPicker, downloadFile, newKey, todayLocal, useFeeContext } from "./feeShared";
+import { ActionDialog, F, NoAccess, PageHead, Panel, Pill, StudentPicker, downloadFile, newKey, todayLocal, useFeeContext } from "./feeShared";
 
 const KIND_OPTS = [["increase", "Increase (add charge)"], ["decrease", "Decrease"], ["waiver", "Waiver"]];
 
@@ -65,7 +65,7 @@ function StudentAccount({ ctx, sid }) {
   const adjust = (d) => setAction({
     title: `Adjust ${d.fee_head_name} — ${d.period_label}`, note: `Outstanding ${ctx.fmt(d.outstanding)}. Decreases and waivers above the school limit wait for approval.`,
     fields: [{ key: "kind", label: "Type", type: "select", options: KIND_OPTS, required: true }, { key: "amount", label: "Amount", required: true }, { key: "reason", label: "Reason", required: true }],
-    onSubmit: (v) => run(() => api.post(`${F}/adjustments`, { demand_id: d.id, kind: v.kind, amount: ctx.toMinor(v.amount), reason: v.reason }), "Adjustment saved (pending if approval is needed)"),
+    onSubmit: (v) => run(() => api.post(`${F}/adjustments`, { demand_id: d.id, kind: v.kind, amount: ctx.toMinor(v.amount), reason: v.reason }), v.kind === "increase" ? "Charge added" : "Saved — applied now, or waiting for approval if above the school limit"),
   });
   const refund = (p) => setAction({
     title: `Refund from ${p.receipt_no}`, note: "A different person must approve the refund before it is recorded.",
@@ -124,7 +124,7 @@ function StudentAccount({ ctx, sid }) {
               <Button size="sm" variant="ghost" onClick={() => downloadFile(`${F}/payments/${p.id}/receipt.pdf`, {}, `${p.receipt_no}.pdf`)} data-testid={`btn-receipt-${p.receipt_no}`}>Receipt</Button>
               {p.status === "recorded" && p.unallocated > 0 && <Button size="sm" variant="ghost" onClick={() => run(() => api.post(`${F}/payments/${p.id}/allocate`, { auto_allocate: true }), "Advance applied to dues").catch((e) => toast.error(formatApiError(e)))} data-testid={`btn-allocate-${p.receipt_no}`}>Use advance</Button>}
               {p.status === "recorded" && <Button size="sm" variant="ghost" onClick={() => refund(p)} data-testid={`btn-refund-${p.receipt_no}`}>Refund</Button>}
-              {p.status === "recorded" && <Button size="sm" variant="ghost" onClick={() => reverse(p)} data-testid={`btn-reverse-${p.receipt_no}`}>Reverse</Button>}
+              {p.status === "recorded" && !p.refunded_total && <Button size="sm" variant="ghost" onClick={() => reverse(p)} data-testid={`btn-reverse-${p.receipt_no}`}>Reverse</Button>}
             </span>
           </div>
         ))}
@@ -192,6 +192,7 @@ function FamilyAccount({ ctx }) {
 export default function FeeCollectPage() {
   const ctx = useFeeContext();
   const [student, setStudent] = useState(null);
+  if (ctx.denied) return <NoAccess />;
   return (
     <div className="space-y-6" data-testid="fee-collect-page">
       <PageHead title="Collect & accounts" sub="Offline payments, receipts, student ledgers and the family view. Corrections use adjustments, reversals or refunds — nothing is deleted." ctx={ctx} />

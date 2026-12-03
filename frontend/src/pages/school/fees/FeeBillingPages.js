@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { ActionDialog, F, PageHead, Panel, Pill, todayLocal, useFeeContext } from "./feeShared";
+import { ActionDialog, F, NoAccess, PageHead, Panel, Pill, todayLocal, useFeeContext } from "./feeShared";
 
 export function FeeBillingPage() {
   const ctx = useFeeContext();
@@ -31,6 +31,7 @@ export function FeeBillingPage() {
     try { const { data } = await api.post(`${F}/late-fees/apply`, { academic_year_id: ctx.yearId, as_of: asOf }); toast.success(`Late fees: ${data.demands_charged} demand(s), ${ctx.fmt(data.total_late_fee)}`); }
     catch (e) { toast.error(formatApiError(e)); }
   };
+  if (ctx.denied) return <NoAccess />;
   return (
     <div className="space-y-6" data-testid="fee-billing-page">
       <PageHead title="Billing" sub="Issue demands from assigned structures and transport. Running it again never creates duplicates for the same student, fee head and period." ctx={ctx} />
@@ -93,6 +94,7 @@ export function FeeApprovalsPage() {
       <Button size="sm" variant="ghost" onClick={() => decide(kind, id, "reject")} data-testid={`btn-reject-${kind}-${id}`}>Reject</Button>
     </div>
   );
+  if (ctx.denied) return <NoAccess />;
   return (
     <div className="space-y-6" data-testid="fee-approvals-page">
       <ActionDialog action={action} onClose={() => setAction(null)} />

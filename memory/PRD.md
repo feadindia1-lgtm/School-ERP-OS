@@ -326,8 +326,15 @@ User choices: edit via dropdown in each cell; alerts to teachers + class teacher
 - UI: School calendar cutoff selects, generator setup banner (Generate disabled), Master Grid closed cells, generator preview closed cells, Today half-day note.
 - Tests: `tests/test_tt_half_day.py` (10, isolated DB, refuses non-local MONGO_URL). Testing agent iteration 22: 7/7 UI flows passed; its polish notes (bell labels, preview closed cells, select width, day names) were applied afterwards.
 
+## Implemented (2026-12-03) — Prompt 8 Fees & Billing (offline)
+User choices: currency per school (locked after first demand); approval only above a school-set limit (empty = always), configurable approver roles, requester can't approve; sibling discount optional, off by default, fully configurable; refunds need a second person and record method/amount/reason/date/original payment; build order heads→demands→payments→corrections→reports, tested per phase.
+- Backend: `services/fees.py` (money in minor units, schedules, concession stacking, sibling ranking, late fees, ledger, `year_enrollments` resolves older name-only enrollments, `school_today` uses tenant timezone); routes `fee_setup_routes.py` (settings, heads, structures, assignments, transport, concessions), `fee_billing_routes.py` (repeat-safe generation via unique index, late fees, payments with idempotency keys, allocation/advance, reversal, PDF receipt), `fee_account_routes.py` (student ledger/account, family view + per-child family collection, adjustments/waivers, two-person refunds, dues/collections reports + CSV). New permissions: fees.view/setup/demand.generate/payment.reverse/discount.manage/discount.approve/adjust/refund.approve/report.view (+ existing fees.collect, fees.refund). Accountant gets all except discount.approve; principal can approve but not request refunds.
+- Frontend: `/school/fees/{setup,billing,collect,approvals,reports}` with Fees nav gated by permissions; dialogs for all corrections.
+- Admission fee_status remains an admission bridge only (shown as a note on the account, never a payment).
+- Tests: `tests/test_fees.py` 17 passed (isolated DB). Testing agent iterations 23 (all flows, 1 cancel bug) and 24 (all fixes pass); remaining low items from 24 fixed afterwards (transport end dialog, no-access state, failed pill, hide Reverse on refunded, currency in errors, category required).
+
 ## Backlog
-- P1: Prompt 8 Fees & Billing (will replace manual fee-received marking with real receipts).
+- P1: Prompt 9 online payments (gateway orders, webhooks, reconciliation, duplicate webhooks).
 - P1: Platform audit-log `action` filter plus showing the `reason` (from earlier).
 - P2: Communications module to deliver `outbox_events` by SMS/WhatsApp/email; email/SMS of applicant links (Prompt 15).
 - P2: Separate half-day bell timings (different period times on half-days); teacher consecutive-period limits; drag-to-swap on the generated preview.

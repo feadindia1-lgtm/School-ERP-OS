@@ -232,7 +232,7 @@ async def request_refund(payload: RefundIn, request: Request, user: dict = Depen
     pending = sum(r["amount"] for r in await db.fee_refunds.find({"tenant_id": tid, "payment_id": payload.payment_id, "status": "requested"}).to_list(100))
     available = pay["amount"] - pay.get("refunded_total", 0) - pending
     if payload.amount > available:
-        F.err(422, "exceeds_refundable", f"At most {available} can still be refunded from this payment")
+        F.err(422, "exceeds_refundable", f"At most {F.money(available, pay['currency'])} can still be refunded from this payment")
     doc = {**payload.model_dump(), "refund_date": F.parse_date(payload.refund_date).isoformat(), "tenant_id": tid,
            "student_id": pay["student_id"], "academic_year_id": pay["academic_year_id"], "enrollment_id": pay["enrollment_id"],
            "receipt_no": pay["receipt_no"], "currency": pay["currency"], "status": "requested", "requested_by": user["id"],

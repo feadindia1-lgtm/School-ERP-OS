@@ -140,11 +140,12 @@ def test_12_fee_heads():
                   custom_schedule=[{"key": "T1", "due_date": "2026-06-20", "amount": 30000}, {"key": "T2", "due_date": "2026-12-20", "amount": 30000}],
                   late_fee={"enabled": True, "type": "per_day", "value": 100, "grace_days": 0, "cap": 1000}).json()["id"]
     S["BUS"] = mk(name="Transport", code="BUS", category="transport", frequency="monthly", service_type="transport").json()["id"]
-    assert mk(name="Dup", code="tui").status_code == 409
-    assert mk(name="Bad", code="BAD", frequency="weekly").status_code == 422
+    assert mk(name="Dup", code="tui", category="tuition").status_code == 409
+    assert mk(name="Bad", code="BAD", category="x", frequency="weekly").status_code == 422
+    assert mk(name="NoCat", code="NOC").status_code == 422
     assert _as("tch").post(f"{API}/heads", json={"name": "X", "code": "X"}).status_code == 403
     c = _as("acc")
-    tmp_r = mk(name="Temp", code="TMP")
+    tmp_r = mk(name="Temp", code="TMP", category="misc")
     assert tmp_r.status_code == 201, tmp_r.text
     tmp = tmp_r.json()["id"]
     assert c.post(f"{API}/heads/{tmp}/deactivate").json()["is_active"] is False
@@ -380,7 +381,7 @@ def test_51_tenant_isolation():
     assert b.get(f"{API}/heads").json() == []
     assert b.post(f"{API}/demands/generate", json={"academic_year_id": S["y"]}).status_code in (404, 409)
     assert b.post(f"{API}/payments/{pid}/reverse", json={"reason": "cross tenant"}).status_code == 404
-    assert b.post(f"{API}/heads", json={"name": "Tuition", "code": "TUI"}).status_code == 201, "codes are unique per school only"
+    assert b.post(f"{API}/heads", json={"name": "Tuition", "code": "TUI", "category": "tuition"}).status_code == 201, "codes are unique per school only"
     assert b.get(f"{API}/families/{S['fam']}/account", params={"academic_year_id": S["y"]}).status_code == 404
     assert b.get(f"{API}/reports/dues", params={"academic_year_id": S["y"]}).json()["rows"] == []
 

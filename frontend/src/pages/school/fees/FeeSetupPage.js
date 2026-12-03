@@ -7,7 +7,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { F, PageHead, Panel, Pill, StudentPicker, useFeeContext } from "./feeShared";
+import { ActionDialog, F, NoAccess, PageHead, Panel, Pill, StudentPicker, todayLocal, useFeeContext } from "./feeShared";
 
 const ROLES = ["school_owner", "principal", "school_admin"];
 
@@ -261,10 +261,11 @@ function TransportTab({ ctx, heads }) {
       toast.success("Transport assigned"); setSub({ student: null, route_id: "", stop_name: "", start_date: "" }); load();
     } catch (e) { toast.error(formatApiError(e)); }
   };
-  const end = async (s) => {
-    const d = window.prompt("Last date of transport (YYYY-MM-DD)", new Date().toISOString().slice(0, 10)); if (!d) return;
-    try { await api.post(`${F}/transport/subscriptions/${s.id}/end`, { end_date: d }); load(); } catch (e) { toast.error(formatApiError(e)); }
-  };
+  const [endAction, setEndAction] = useState(null);
+  const end = (s) => setEndAction({
+    title: `End transport for ${s.student_name || "student"}`, fields: [{ key: "end_date", label: "Last date of transport", type: "date", initial: todayLocal(), required: true }],
+    onSubmit: async (v) => { await api.post(`${F}/transport/subscriptions/${s.id}/end`, { end_date: v.end_date }); toast.success("Transport ended"); load(); },
+  });
   const route = routes.find((x) => x.id === sub.route_id);
   return (
     <div className="grid lg:grid-cols-2 gap-6">
@@ -280,6 +281,7 @@ function TransportTab({ ctx, heads }) {
         {routes.map((x) => <div key={x.id} className="text-xs border-t pt-2" data-testid={`route-row-${x.code}`}><b>{x.name}</b> ({x.code}) — {x.stops.map((s) => `${s.name} ${ctx.fmt(s.amount)}`).join(" · ")}</div>)}
       </Panel>
       <Panel title="Students on transport" testid="transport-subs">
+        <ActionDialog action={endAction} onClose={() => setEndAction(null)} />
         {!sub.student ? <StudentPicker onPick={(s) => setSub({ ...sub, student: s })} testid="transport-student-search" /> : (
           <div className="space-y-2">
             <div className="text-sm">Student: <b>{sub.student.first_name} {sub.student.last_name}</b> <Button size="sm" variant="ghost" onClick={() => setSub({ ...sub, student: null })}>Change</Button></div>
@@ -305,6 +307,7 @@ export default function FeeSetupPage() {
   const [heads, setHeads] = useState([]);
   const loadHeads = useCallback(async () => { try { setHeads((await api.get(`${F}/heads`)).data); } catch (e) { toast.error(formatApiError(e)); } }, []);
   useEffect(() => { loadHeads(); }, [loadHeads]);
+  if (ctx.denied) return <NoAccess />;
   return (
     <div className="space-y-6" data-testid="fee-setup-page">
       <PageHead title="Fee setup" sub="Fee heads, structures, transport and school rules. Issued demands are never edited by changes here." ctx={ctx} />

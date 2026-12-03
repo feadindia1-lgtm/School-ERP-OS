@@ -81,7 +81,7 @@ async def put_settings(payload: SettingsIn, request: Request, user: dict = Depen
 class FeeHeadIn(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     code: str = Field(pattern="^[A-Za-z0-9_-]{1,16}$")
-    category: str = Field("tuition", min_length=1, max_length=40)
+    category: str = Field(min_length=1, max_length=40)
     description: str | None = None
     applicable_class_ids: list[str] = Field(default_factory=list)
     applicable_student_ids: list[str] = Field(default_factory=list)

@@ -66,6 +66,37 @@ log with the user, time, base version, validation outcome and resulting draft.
 - **Changing half-days or a cutoff** returns every section to draft (`needs_review_reason: half_day_policy_changed`),
   makes older review workbooks and generator runs stale, and the timetable must be revalidated before publishing.
 
+## Fees & billing (offline collection)
+
+Menu: **Fees → Fee setup / Billing / Collect & accounts / Approvals / Reports**. All amounts are stored as whole
+minor units (e.g. paise). Online payment gateways are not part of this release.
+
+1. **Settings** – pick the school's currency (locked once the first demand is issued), the approval limit
+   (empty = every discount/waiver needs approval), approver roles, receipt prefix and the optional sibling discount
+   (off by default; family basis, active/same-year rules, order, from which child, % or flat, fee heads, stacking).
+2. **Fee heads** – name, code, category, billing (monthly, quarterly, half-yearly, annual, one-time, custom
+   installments), due day, applicable classes/students, service (transport…), late-fee rule (flat, % or per day,
+   grace days, cap). A head used in demands, transactions or setup cannot be deleted – deactivate it instead.
+3. **Structures** – per academic year and class; assign to classes/sections/students with an active enrollment.
+   Once demands exist a structure can only be archived (issued demands never change). **Transport** – routes with
+   stop fares; assign a student from a start date; end it with a last date.
+4. **Billing** – *Preview* then *Issue demands* up to a date. Re-running never duplicates a demand for the same
+   student + fee head + period. Approved concessions and the sibling rule are applied when a demand is issued.
+   *Apply late fees* is repeat-safe (only the difference is added). Dates use the school's timezone.
+5. **Collect** – offline payment (cash, cheque, DD, bank transfer, UPI, card POS, other; reference required except
+   cash), payment date, collector, allocation to one or more demands or oldest-first; any remainder is kept as an
+   advance and can be applied later. Every payment gets a numbered PDF receipt. Family view shows siblings together
+   and splits one collection into one receipt per child; student-level records stay the source of truth.
+6. **Corrections** – increases apply at once; decreases/waivers and concessions above the limit wait for an
+   approver (never the requester). Payment reversal (e.g. bounced cheque) keeps the receipt marked *reversed*.
+   Refunds record amount, method, date, reason and original payment, and must be approved by a different person.
+   Nothing issued or paid is deleted; every step is in the student ledger and the audit log.
+7. **Reports** – dues and collections by year, class, section, student, family, fee head and status, with CSV.
+
+The admission fee status on applications is only an admission-stage marker; it is shown on the student account
+but is not a payment and is not part of the ledger.
+
+
 ## Tests
 
 `backend/tests/test_tt_review_workbook.py` runs the app in-process against a throw-away database
@@ -75,6 +106,7 @@ log with the user, time, base version, validation outcome and resulting draft.
 cd backend && python -m pytest tests/test_tt_review_workbook.py -n 0 -q
 cd backend && python -m pytest tests/test_tt_review_workbook_edge.py -n 0 -q
 cd backend && python -m pytest tests/test_tt_half_day.py -q
+cd backend && python -m pytest tests/test_fees.py -q
 ```
 
 `test_tt_half_day.py` also refuses to start unless `MONGO_URL` points at a local MongoDB (`localhost`,
