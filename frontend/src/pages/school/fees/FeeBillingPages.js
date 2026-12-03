@@ -4,11 +4,11 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { F, PageHead, Panel, Pill, useFeeContext } from "./feeShared";
+import { ActionDialog, F, PageHead, Panel, Pill, todayLocal, useFeeContext } from "./feeShared";
 
 export function FeeBillingPage() {
   const ctx = useFeeContext();
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayLocal();
   const [upTo, setUpTo] = useState(today);
   const [asOf, setAsOf] = useState(today);
   const [result, setResult] = useState(null);
@@ -80,11 +80,13 @@ export function FeeApprovalsPage() {
     } catch (e) { toast.error(formatApiError(e)); }
   }, [ctx.yearId]);
   useEffect(() => { load(); }, [load]);
-  const decide = async (kind, id, action) => {
-    const note = window.prompt(`Note for this ${action} (optional)`) ?? null;
-    try { await api.post(`${F}/${kind}/${id}/${action}`, { note }); toast.success(`${action === "approve" ? "Approved" : "Rejected"}`); load(); }
-    catch (e) { toast.error(formatApiError(e)); }
-  };
+  const [action, setAction] = useState(null);
+  const decide = (kind, id, act) => setAction({
+    title: act === "approve" ? "Approve this request?" : "Reject this request?", submitLabel: act === "approve" ? "Approve" : "Reject",
+    note: act === "approve" && kind === "refunds" ? "Approving records the refund as paid out by the stated method and reopens any dues it releases." : null,
+    fields: [{ key: "note", label: "Note (optional)" }],
+    onSubmit: async (v) => { await api.post(`${F}/${kind}/${id}/${act}`, { note: v.note || null }); toast.success(act === "approve" ? "Approved" : "Rejected"); load(); },
+  });
   const btns = (kind, id) => (
     <div className="flex gap-1">
       <Button size="sm" onClick={() => decide(kind, id, "approve")} data-testid={`btn-approve-${kind}-${id}`}>Approve</Button>
@@ -93,6 +95,7 @@ export function FeeApprovalsPage() {
   );
   return (
     <div className="space-y-6" data-testid="fee-approvals-page">
+      <ActionDialog action={action} onClose={() => setAction(null)} />
       <PageHead title="Approvals" sub="Discounts and waivers above the school's limit, and every refund, wait here. Nobody can approve their own request." ctx={ctx} />
       <Panel title={`Concessions & scholarships (${data.concessions.length})`} testid="approvals-concessions">
         {data.concessions.map((c) => (

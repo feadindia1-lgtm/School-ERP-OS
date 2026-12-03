@@ -42,6 +42,7 @@ async def student_account(sid: str, academic_year_id: str, user: dict = Depends(
     app = await db.admission_applications.find_one({"tenant_id": tid, "_id": F.oid(s["application_id"])}) if s.get("application_id") else None
     st = await F.get_settings(db, tid)
     advance = sum(p["unallocated"] for p in payments if p["status"] == "recorded")
+    today = await F.school_today(db, tid)
     return {
         "student": {"id": sid, "name": " ".join(x for x in [s.get("first_name"), s.get("last_name")] if x), "admission_number": s.get("admission_number"),
                     "family_id": s.get("family_id"), "status": s.get("status")},
@@ -52,7 +53,7 @@ async def student_account(sid: str, academic_year_id: str, user: dict = Depends(
         "refunds": [F.out(r) for r in await db.fee_refunds.find(q).sort("created_at", -1).to_list(2000)],
         "transport": [F.out(t) for t in await db.fee_transport_subscriptions.find(q).to_list(50)],
         "totals": {**_totals(demands), "advance": advance, "ledger_balance": bal,
-                   "overdue": sum(d["outstanding"] for d in demands if d["status"] in OPEN and d["due_date"] < F.now().date().isoformat())},
+                   "overdue": sum(d["outstanding"] for d in demands if d["status"] in OPEN and d["due_date"] < today)},
         "admission_fee_note": ({"fee_status": app.get("fee_status"), "reference": app.get("fee_reference"),
                                 "note": "Admission-stage status only \u2014 not a recorded payment and not part of this ledger"} if app else None),
     }
@@ -108,6 +109,12 @@ async def family_payment(fid: str, payload: FamilyPaymentIn, request: Request, u
     if any(sh.student_id not in members for sh in payload.shares) or len({sh.student_id for sh in payload.shares}) != len(payload.shares):
         F.err(422, "invalid_share", "Each share must be a different student of this family")
     group = f"FAM-{payload.idempotency_key}"
+    from app.api.v1.fee_billing_routes import REF_REQUIRED, _plan_allocations
+    if payload.method in REF_REQUIRED and not (payload.reference_no or "").strip():
+        F.err(422, "reference_required", "A reference number is required for this payment method")
+    for sh in payload.shares:
+        if not await db.fee_payments.find_one({"tenant_id": tid, "idempotency_key": f"{payload.idempotency_key}:{sh.student_id}"}):
+            await _plan_allocations(db, tid, sh.student_id, payload.academic_year_id, sh.amount, sh.allocations, sh.auto_allocate and not sh.allocations)
     results = []
     for sh in payload.shares:
         p = PaymentIn(student_id=sh.student_id, academic_year_id=payload.academic_year_id, amount=sh.amount, method=payload.method,
@@ -307,7 +314,7 @@ async def dues_report(academic_year_id: str, class_id: str | None = None, sectio
     q = {"tenant_id": user["tenant_id"], "academic_year_id": academic_year_id}
     for k, v in (("class_id", class_id), ("section_id", section_id), ("student_id", student_id), ("family_id", family_id), ("fee_head_id", fee_head_id)):
         if v: q[k] = v
-    today = F.now().date().isoformat()
+    today = await F.school_today(get_db(), user["tenant_id"])
     if status == "open": q["status"] = {"$in": OPEN}
     elif status == "overdue": q.update({"status": {"$in": OPEN}, "due_date": {"$lt": today}})
     elif status: q["status"] = status

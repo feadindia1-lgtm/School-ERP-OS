@@ -63,10 +63,10 @@ async def put_settings(payload: SettingsIn, request: Request, user: dict = Depen
         F.err(422, "invalid_currency", f"Unsupported currency {cur}")
     if old["currency_locked"] and cur != old["currency"]:
         F.err(409, "currency_locked", f"Currency is locked to {old['currency']} because demands have already been issued")
-    from app.core.permissions import ALL_ROLES as ROLES
-    bad = [r for r in payload.approver_roles if r not in ROLES or r in ("platform_superadmin", "student", "parent")]
+    from app.core.permissions import ALL_ROLES as ROLES, P_FEES_DISCOUNT_APPROVE as APPROVE, permissions_for
+    bad = [r for r in payload.approver_roles if r not in ROLES or APPROVE not in permissions_for(r) or r == "platform_superadmin"]
     if bad or not payload.approver_roles:
-        F.err(422, "invalid_roles", "Approver roles must be school staff roles")
+        F.err(422, "invalid_roles", f"These roles cannot approve discounts: {', '.join(bad) or 'none chosen'}")
     _validate_rule(payload.default_late_fee); _validate_rule(payload.sibling)
     doc = {"currency": cur, "approval_threshold": payload.approval_threshold, "approver_roles": payload.approver_roles,
            "receipt_prefix": payload.receipt_prefix, "default_late_fee": payload.default_late_fee.model_dump() if payload.default_late_fee else None,
@@ -450,6 +450,7 @@ async def create_subscription(payload: SubscriptionIn, request: Request, user: d
     enr = (await F.year_enrollments(db, tid, payload.academic_year_id, [payload.student_id])).get(payload.student_id)
     if not enr:
         F.err(422, "not_enrolled", "Student has no active enrollment in this academic year")
+    stud = await db.students.find_one({"_id": F.oid(payload.student_id), "tenant_id": tid}) or {}
     sd = F.parse_date(payload.start_date).isoformat()
     ed = F.parse_date(payload.end_date).isoformat() if payload.end_date else None
     if not (y["start_date"] <= sd <= y["end_date"]) or (ed and ed < sd):
@@ -458,6 +459,7 @@ async def create_subscription(payload: SubscriptionIn, request: Request, user: d
                                                       "academic_year_id": payload.academic_year_id, "status": "active"}):
         F.err(409, "already_subscribed", "Student already has an active transport subscription. End it first.")
     doc = {**payload.model_dump(), "start_date": sd, "end_date": ed, "tenant_id": tid, "enrollment_id": str(enr["_id"]),
+           "student_name": " ".join(x for x in [stud.get("first_name"), stud.get("last_name")] if x),
            "route_name": r["name"], "fee_head_id": r["fee_head_id"], "amount": int(stop["amount"]), "status": "active",
            "created_at": F.now(), "created_by": user["id"]}
     doc["_id"] = (await db.fee_transport_subscriptions.insert_one(doc)).inserted_id

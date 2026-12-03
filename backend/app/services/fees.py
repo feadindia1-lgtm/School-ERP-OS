@@ -233,6 +233,17 @@ async def bump_demand(db, tid: str, demand_id, *, net_delta: int = 0, paid_delta
     return await refresh_status(db, demand_id)
 
 
+async def school_today(db, tid: str) -> str:
+    """Today's date in the school's timezone (tenant.timezone, default UTC)."""
+    from zoneinfo import ZoneInfo
+    t = await db.tenants.find_one({"_id": oid(tid)}, {"timezone": 1}) or {}
+    try:
+        tz = ZoneInfo(t.get("timezone") or "UTC")
+    except Exception:
+        tz = ZoneInfo("UTC")
+    return datetime.now(tz).date().isoformat()
+
+
 async def post_ledger(db, tid: str, user: dict | None, *, student_id: str, academic_year_id: str | None, enrollment_id: str | None,
                       entry_type: str, debit: int = 0, credit: int = 0, description: str, family_id: str | None = None,
                       demand_id: str | None = None, payment_id: str | None = None, ref_id: str | None = None,

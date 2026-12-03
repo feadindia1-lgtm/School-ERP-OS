@@ -1,0 +1,48 @@
+{
+  "summary": "Tested Prompt 8 Fees & Billing end to end through the public preview URL. Backend: a new public-URL regression suite tests/test_fees_e2e_public.py passed 15/15 and the existing isolated tests/test_fees.py passed 17/17. UI: I ran every requested flow with Playwright on a throwaway TEST school (test-fee-ui-0qk2x, now deleted). Fee setup covered settings (INR, limit 500, approver roles, sibling off by default), heads (TUI with late fee 50 and 10 grace days, ANN, BUS transport; duplicate code error; deactivate/delete; 'in use' error), structure (preview shows INR 17,000 per year, assign gives 2 assigned then 0 new / 2 already assigned) and transport (route 'Market, 700' plus a subscription). Billing: preview showed 26 new; issuing gave 26 new, re-issuing gave 0 new / 26 already issued; currency locked. Late fees charged 16 demands (INR 800), a re-run charged 0. Collect covered partial manual allocation (status partially paid), receipt PDF download, cheque without reference (error), overpayment showing advance, 'Use advance', reverse (status reversed), refund request, waiver above the limit going to pending, and the Family tab (2 receipts). Approvals: the accountant approving their own refund is blocked ('same person'); the accountant approving a waiver is blocked (missing fees.discount.approve); the principal approved the concession and the refund. Reports: dues and collections totals, filters and both CSVs work. A teacher sees no Fees nav and gets 403. The Collect page at 390px has no horizontal overflow. Account totals matched ledger balance at every step. One real UI bug: on the Approvals page, pressing Cancel on the note prompt still approves or rejects the item.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /payments, /late-fees/apply, /reports (overdue)", "issue": "'Today' is UTC (F.now() is datetime.now(timezone.utc)) and the frontend default dates use new Date().toISOString() (also UTC). For an IST school between 00:00 and 05:29 local time, a payment dated with the local date picker is rejected as future_date, and overdue/late-fee cut-offs are off by one day. Use the tenant's timezone for business dates."},
+      {"endpoint": "POST /adjustments/{id}/approve", "issue": "If the demand's outstanding falls below the amount before approval (e.g. a concession was approved first), approval returns 409 and the adjustment is silently marked 'failed'. It disappears from the queue and nothing in the UI tells the requester. This is correct protection, but it needs to show up somewhere."},
+      {"endpoint": "PUT /settings approver_roles", "issue": "The UI and API allow 'accountant' as an approver role, but the accountant role lacks fees.discount.approve, so the require_permission gate still rejects it (403 Missing permission). Either block that choice or grant the permission dynamically."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "FeeApprovalsPage decide()", "issue": "`window.prompt(...) ?? null` does not abort on Cancel. Clicking Reject and then Cancel on the note prompt still rejected the waiver (verified: status became 'rejected'). The same applies to Approve, which is irreversible for refunds and waivers.", "selector": "[data-testid^=btn-approve-], [data-testid^=btn-reject-]", "priority": "HIGH"}
+    ],
+    "integration_issues": [
+      {"flow": "Teacher opens /school/fees/* directly", "issue": "There is no route guard. The page shell renders with 'Missing permission(s): fees.view' toasts and an empty student list, instead of an access-denied state.", "affected_selectors": ["[data-testid=fee-collect-page]"]}
+    ],
+    "design_issues": [
+      {"screen": "Collect: student account actions", "issues": ["Adjust, Refund, Reverse and Add concession use a chain of window.prompt calls. Refund method and adjustment kind are free text ('Type: increase, decrease or waiver'), so a typo only fails at the API. Replace them with shadcn Dialogs that use Selects."]},
+      {"screen": "Collect totals (mobile 390px)", "issues": ["The 'OUTSTANDING' and 'ADJUSTMENTS' labels spill out of their 3-column cells.", "A zero discount shows as 'INR -0.00'."]},
+      {"screen": "Fee setup", "issues": ["The category field defaults to 'tuition' for every head, so Annual and Transport were saved as category 'tuition'.", "The 'Students on transport' list shows route, stop and fare but not the student's name.", "Date fields use the browser's native date input (sub-start, generate-up-to, late-as-of, pay-date, rep-from/to) instead of the shadcn calendar."]},
+      {"screen": "Reports: Dues", "issues": ["The 'billed' total actually shows the net amount (after discounts and with late fees); label it 'net billed'."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_fees_e2e_public.py", "/app/backend/tests/fee_ui_setup.py", "/app/test_reports/pytest/fees_e2e_public.xml", "/app/backend/tests/test_fees.py"],
+  "action_items": [
+    "FeeBillingPages.js decide(): if window.prompt returns null (Cancel), return without calling the API. Better: use a confirm Dialog with an optional note.",
+    "Use the school's timezone, not UTC, for business dates (payment_date future check, late-fee as_of, overdue). Make the frontend default dates local, not toISOString().",
+    "Show adjustments that failed on approval (status 'failed') to the requester, or re-validate when listing pending approvals.",
+    "Prevent choosing approver roles that lack fees.discount.approve (accountant), or explain this in the UI.",
+    "Replace prompt-based Adjust/Refund/Reverse/Concession with dialogs that use Selects for kind and method.",
+    "Minor UI: show the student name in transport subscription rows; fix mobile totals label overflow; don't show 'INR -0.00'; default category to blank or use a select."
+  ],
+  "critical_code_review_comments": [
+    "fee_setup_routes.py is 618 lines, close to the 700-line limit; consider splitting out transport and concessions.",
+    "family_payment records shares one after another. If a later share fails, the earlier receipts stay committed. Retrying with the same idempotency key dedupes the committed ones, which is acceptable, but the UI does not tell the user that part of the collection succeeded.",
+    "The two-person refund rule is enforced server-side; self-approval returns 403 same_person (verified).",
+    "Allocation, reversal and refund keep the account in balance: ledger_balance == outstanding - advance, checked through the UI flow and in test_12."
+  ],
+  "updated_files": ["/app/backend/tests/test_fees_e2e_public.py", "/app/backend/tests/fee_ui_setup.py"],
+  "success_rate": {"backend": "100% (15/15 public E2E + 17/17 isolated)", "frontend": "~95% (all requested flows work; 1 HIGH bug: Cancel on the approval prompt still submits)"},
+  "test_credentials": "Throwaway schools only: test-fee-ui-* and test-fee-e2e-* (owner SchoolOwner@123, staff Staff@12345). All deleted after testing. umv-hajipur was not touched.",
+  "seed_data_creation": "Created TEST schools test-fee-ui-0qk2x (UI run) and test-fee-e2e-* / test-fee-e2e-b-* (pytest). All docs of those tenants and the tenants themselves were deleted.",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run: cd /app/backend && export $(grep REACT_APP_BACKEND_URL ../frontend/.env) && pytest tests/test_fees_e2e_public.py. It is self-contained: it registers its own school and its teardown deletes every doc with that tenant_id. Use fee_ui_setup.py to create a school for Playwright (it writes the ids to /tmp/fee_ui.json); delete it afterwards by tenant_id. The UI uses window.prompt for adjust, refund, reverse and approval notes; handle these with page.on('dialog'). Amounts in the API are paise. To retest: approval Cancel no longer submits; local-date handling.",
+  "rca of the issue": "Approval Cancel bug: in FeeBillingPages.js line 84, `const note = window.prompt(...) ?? null;` turns Cancel (null) into null and carries on into api.post. Fix: `const note = window.prompt(...); if (note === null) return;`."
+}

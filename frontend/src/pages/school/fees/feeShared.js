@@ -2,16 +2,26 @@ import { useCallback, useEffect, useState } from "react";
 import { api, formatApiError } from "@/lib/api";
 import { toast } from "sonner";
 import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useYearPicker } from "../timetable/_shared";
 
 export const F = "/school/fees";
 
+export function todayLocal() {
+  const d = new Date();
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+}
+
 export function useFeeContext() {
   const { years, yearId, setYearId } = useYearPicker();
   const [settings, setSettings] = useState(null);
+  const [denied, setDenied] = useState(false);
   const reload = useCallback(async () => {
-    try { const { data } = await api.get(`${F}/settings`); setSettings(data); } catch (e) { toast.error(formatApiError(e)); }
+    try { const { data } = await api.get(`${F}/settings`); setSettings(data); }
+    catch (e) { if (e?.response?.status === 403) setDenied(true); else toast.error(formatApiError(e)); }
   }, []);
   useEffect(() => { reload(); }, [reload]);
   const cur = settings?.currency;
@@ -19,7 +29,51 @@ export function useFeeContext() {
   const fmt = (v) => (v == null ? "-" : `${cur || ""} ${(v / 10 ** dp).toLocaleString(undefined, { minimumFractionDigits: dp, maximumFractionDigits: dp })}`.trim());
   const toMinor = (s) => Math.round(parseFloat(String(s || "0").replace(/,/g, "")) * 10 ** dp) || 0;
   const fromMinor = (v) => (v == null ? "" : String(v / 10 ** dp));
-  return { years, yearId, setYearId, settings, reload, fmt, toMinor, fromMinor, cur };
+  return { years, yearId, setYearId, settings, reload, fmt, toMinor, fromMinor, cur, denied };
+}
+
+export function NoAccess() {
+  return <div className="border-l-4 border-[var(--accent-red)] bg-red-50 p-4 text-sm" data-testid="fees-no-access">You don't have access to fees. Ask the school owner for a role with fee permissions.</div>;
+}
+
+/** fields: [{key, label, type: text|date|select, options: [[value,label]], required}] */
+export function ActionDialog({ action, onClose }) {
+  const [vals, setVals] = useState({});
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { setVals(Object.fromEntries((action?.fields || []).map((f) => [f.key, f.initial ?? ""]))); }, [action]);
+  if (!action) return null;
+  const missing = action.fields.some((f) => f.required && !String(vals[f.key] ?? "").trim());
+  const submit = async () => {
+    setBusy(true);
+    try { await action.onSubmit(vals); onClose(); } catch (e) { toast.error(formatApiError(e)); } finally { setBusy(false); }
+  };
+  return (
+    <Dialog open onOpenChange={(o) => { if (!o) onClose(); }}>
+      <DialogContent data-testid="fee-action-dialog">
+        <DialogHeader><DialogTitle>{action.title}</DialogTitle></DialogHeader>
+        {action.note && <p className="text-xs text-[var(--tinted-grey-500)]">{action.note}</p>}
+        <div className="space-y-3">
+          {action.fields.map((f) => (
+            <div key={f.key} className="space-y-1">
+              <Label className="overline text-[9px]">{f.label}{f.required ? " *" : ""}</Label>
+              {f.type === "select" ? (
+                <Select value={vals[f.key] || ""} onValueChange={(v) => setVals({ ...vals, [f.key]: v })}>
+                  <SelectTrigger data-testid={`dialog-${f.key}`}><SelectValue placeholder="Choose" /></SelectTrigger>
+                  <SelectContent>{f.options.map(([v, l]) => <SelectItem key={v} value={v}>{l}</SelectItem>)}</SelectContent>
+                </Select>
+              ) : (
+                <Input type={f.type === "date" ? "date" : "text"} value={vals[f.key] ?? ""} onChange={(e) => setVals({ ...vals, [f.key]: e.target.value })} data-testid={`dialog-${f.key}`} />
+              )}
+            </div>
+          ))}
+        </div>
+        <DialogFooter>
+          <Button variant="ghost" onClick={onClose} data-testid="dialog-cancel">Cancel</Button>
+          <Button onClick={submit} disabled={busy || missing} data-testid="dialog-submit">{action.submitLabel || "Save"}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
 }
 
 export function newKey() {
@@ -29,6 +83,7 @@ export function newKey() {
 export function PageHead({ title, sub, ctx, children }) {
   return (
     <div className="flex flex-wrap items-end justify-between gap-4">
+      {ctx?.denied && <div className="w-full"><NoAccess /></div>}
       <div>
         <div className="overline text-[10px]">Fees & billing</div>
         <h1 className="font-heading text-3xl font-black">{title}</h1>

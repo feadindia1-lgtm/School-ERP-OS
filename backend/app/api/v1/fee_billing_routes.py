@@ -142,7 +142,7 @@ class LateIn(BaseModel):
 async def apply_late_fees(payload: LateIn, request: Request, user: dict = Depends(require_permission(P_FEES_DEMAND_GENERATE))):
     db, tid = get_db(), user["tenant_id"]
     as_of = F.parse_date(payload.as_of).isoformat()
-    if as_of > F.now().date().isoformat():
+    if as_of > await F.school_today(db, tid):
         F.err(422, "future_date", "Late fees cannot be charged for a future date")
     st = await F.get_settings(db, tid)
     heads = {str(h["_id"]): h for h in await db.fee_heads.find({"tenant_id": tid}).to_list(2000)}
@@ -238,7 +238,7 @@ async def record_payment(db, user: dict, p: PaymentIn, group_id: str | None = No
     if p.method in REF_REQUIRED and not (p.reference_no or "").strip():
         F.err(422, "reference_required", "A reference number is required for this payment method")
     pdate = F.parse_date(p.payment_date).isoformat()
-    if pdate > F.now().date().isoformat():
+    if pdate > await F.school_today(db, tid):
         F.err(422, "future_date", "Payment date cannot be in the future")
     stud = await db.students.find_one({"_id": F.oid(p.student_id), "tenant_id": tid})
     if not stud:

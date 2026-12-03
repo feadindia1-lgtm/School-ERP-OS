@@ -9,7 +9,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { F, PageHead, Panel, Pill, StudentPicker, useFeeContext } from "./feeShared";
 
-const ROLES = ["school_owner", "principal", "school_admin", "accountant"];
+const ROLES = ["school_owner", "principal", "school_admin"];
 
 function Field({ label, children }) {
   return <div className="space-y-1"><Label className="overline text-[9px]">{label}</Label>{children}</div>;
@@ -98,7 +98,7 @@ function SettingsTab({ ctx, heads }) {
   );
 }
 
-const BLANK_HEAD = { name: "", code: "", category: "tuition", description: "", frequency: "monthly", due_day: 10, service_type: "", late_on: false, late_type: "flat", late_value: "", grace: 0, cap: "", custom: "" };
+const BLANK_HEAD = { name: "", code: "", category: "", description: "", frequency: "monthly", due_day: 10, service_type: "", late_on: false, late_type: "flat", late_value: "", grace: 0, cap: "", custom: "" };
 
 function HeadsTab({ ctx, heads, reload }) {
   const [f, setF] = useState(BLANK_HEAD);
@@ -130,7 +130,7 @@ function HeadsTab({ ctx, heads, reload }) {
         <div className="grid grid-cols-2 gap-2">
           <Field label="Name"><Input value={f.name} onChange={(e) => set("name", e.target.value)} data-testid="head-name" /></Field>
           <Field label="Code"><Input value={f.code} onChange={(e) => set("code", e.target.value.toUpperCase())} data-testid="head-code" /></Field>
-          <Field label="Category"><Input value={f.category} onChange={(e) => set("category", e.target.value)} data-testid="head-category" /></Field>
+          <Field label="Category"><Input value={f.category} placeholder="e.g. tuition, transport, exam" onChange={(e) => set("category", e.target.value)} data-testid="head-category" /></Field>
           <Field label="Billing"><Pick value={f.frequency} onChange={(v) => set("frequency", v)} testid="head-frequency" items={(ctx.settings?.frequencies || []).map((x) => [x, x.replace("_", " ")])} /></Field>
           <Field label="Due day of month"><Input type="number" min={1} max={28} value={f.due_day} onChange={(e) => set("due_day", e.target.value)} data-testid="head-due-day" /></Field>
           <Field label="Service"><Pick value={f.service_type || "none"} onChange={(v) => set("service_type", v === "none" ? "" : v)} testid="head-service" items={[["none", "None"], ["transport", "Transport"], ["hostel", "Hostel"], ["meals", "Meals"], ["other", "Other"]]} /></Field>
@@ -145,7 +145,7 @@ function HeadsTab({ ctx, heads, reload }) {
             <Field label="Cap (optional)"><Input value={f.cap} onChange={(e) => set("cap", e.target.value)} data-testid="head-late-cap" /></Field>
           </div>
         )}
-        <div className="flex gap-2"><Button onClick={save} data-testid="btn-save-head">Save</Button>{editId && <Button variant="ghost" onClick={() => { setEditId(null); setF(BLANK_HEAD); }}>Cancel</Button>}</div>
+        <div className="flex gap-2"><Button onClick={save} disabled={!f.name || !f.code || !f.category} data-testid="btn-save-head">Save</Button>{editId && <Button variant="ghost" onClick={() => { setEditId(null); setF(BLANK_HEAD); }}>Cancel</Button>}</div>
       </Panel>
       <Panel title="Fee heads" testid="fee-heads-list">
         <div className="lg:col-span-2 space-y-1">
@@ -291,7 +291,7 @@ function TransportTab({ ctx, heads }) {
         )}
         {subs.map((s) => (
           <div key={s.id} className="flex items-center justify-between text-xs border-t pt-2" data-testid={`sub-row-${s.id}`}>
-            <span>{s.route_name} · {s.stop_name} · {ctx.fmt(s.amount)} · from {s.start_date}{s.end_date ? ` to ${s.end_date}` : ""} <Pill status={s.status} /></span>
+            <span><b>{s.student_name || "Student"}</b> · {s.route_name} · {s.stop_name} · {ctx.fmt(s.amount)} · from {s.start_date}{s.end_date ? ` to ${s.end_date}` : ""} <Pill status={s.status} /></span>
             {s.status === "active" && <Button size="sm" variant="ghost" onClick={() => end(s)} data-testid={`btn-end-sub-${s.id}`}>End</Button>}
           </div>
         ))}

@@ -57,7 +57,7 @@ function Dues({ ctx, lk }) {
         items={[["open", "Unpaid (open)"], ["overdue", "Overdue"], ["due", "Due"], ["partially_paid", "Partly paid"], ["paid", "Paid"], ["waived", "Waived"]]} />} />
       {data && (
         <>
-          <div className="text-sm" data-testid="dues-totals">Outstanding <b>{ctx.fmt(data.totals.outstanding)}</b> from {data.students_with_dues} student(s) · billed {ctx.fmt(data.totals.net)} · paid {ctx.fmt(data.totals.paid)}</div>
+          <div className="text-sm" data-testid="dues-totals">Outstanding <b>{ctx.fmt(data.totals.outstanding)}</b> from {data.students_with_dues} student(s) · net billed {ctx.fmt(data.totals.net)} · paid {ctx.fmt(data.totals.paid)}</div>
           <div className="overflow-x-auto max-h-[60vh]"><table className="w-full text-xs"><thead><tr className="text-left overline text-[9px]"><th className="p-1">Student</th><th>Class</th><th>Fee</th><th>Period</th><th>Due</th><th className="text-right">Net</th><th className="text-right">Paid</th><th className="text-right">Outstanding</th><th>Status</th></tr></thead>
             <tbody>{data.rows.map((r) => <tr key={r.id} className="border-t" data-testid={`dues-row-${r.id}`}><td className="p-1">{r.student_name}</td><td>{r.class_name} {r.section_name}</td><td>{r.fee_head_name}</td><td>{r.period_label}</td>
               <td className={`font-mono ${r.overdue ? "text-red-700" : ""}`}>{r.due_date}</td><td className="text-right font-mono">{ctx.fmt(r.net)}</td><td className="text-right font-mono">{ctx.fmt(r.paid)}</td><td className="text-right font-mono font-semibold">{ctx.fmt(r.outstanding)}</td><td><Pill status={r.status} /></td></tr>)}</tbody></table></div>
