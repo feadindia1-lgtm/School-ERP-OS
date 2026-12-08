@@ -37,7 +37,7 @@ export function FeeBillingPage() {
   return (
     <div className="space-y-6" data-testid="fee-billing-page">
       <PageHead title="Billing" sub="Issue demands from assigned structures and transport. Running it again never creates duplicates for the same student, fee head and period." ctx={ctx} />
-      <div className="grid lg:grid-cols-2 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 [&>*]:min-w-0">
         <Panel title="Issue demands" testid="generate-panel">
           <div className="space-y-1"><Label className="overline text-[9px]">Bill periods due up to</Label><Input type="date" value={upTo} onChange={(e) => { setUpTo(e.target.value); setResult(null); }} data-testid="generate-up-to" /></div>
           <p className="text-xs text-[var(--tinted-grey-500)]">Preview first: issuing uses exactly the previewed calculation. If setup changes in between, you will be asked to preview again.</p>
@@ -52,7 +52,6 @@ export function FeeBillingPage() {
               {result.skipped.some((s) => s.reason === "enrollment_needs_mapping") && <div className="text-amber-800" data-testid="generate-needs-mapping">{result.skipped.filter((s) => s.reason === "enrollment_needs_mapping").length} student(s) not billed because their enrollment matches no class or more than one class/section. Map them in Fee setup → Data health, then generate again.</div>}
               {result.ledger_repaired > 0 && <div className="text-emerald-700" data-testid="generate-ledger-repaired">{result.ledger_repaired} missing ledger entr(ies) from an earlier interrupted run were written.</div>}
               {result.preview.slice(0, 12).map((p, i) => <div key={i} className="font-mono">{p.student_name} · {p.fee_head_name} · {p.period_label} · {ctx.fmt(p.net)}{p.discount ? ` (−${ctx.fmt(p.discount)})` : ""}</div>)}
-              <MidSessionPreview ctx={ctx} result={result} />
             </div>
           )}
         </Panel>
@@ -62,6 +61,9 @@ export function FeeBillingPage() {
           <Button onClick={late} disabled={!ctx.yearId} data-testid="btn-apply-late-fees">Apply late fees</Button>
         </Panel>
       </div>
+      {result?.dry_run && (result.mid_session?.length > 0 || result.review?.length > 0 || result.issued_differs?.length > 0) && (
+        <Panel title="Mid-session calculation" testid="mid-preview-panel"><MidSessionPreview ctx={ctx} result={result} /></Panel>
+      )}
       <Panel title="Recent runs" testid="generation-runs">
         {runs.map((r) => <div key={r.id} className="text-xs border-t pt-2 font-mono" data-testid={`run-row-${r.run_id}`}>{new Date(r.created_at).toLocaleString()} · up to {r.up_to_date || "year end"} · {r.created} new · {r.already_issued} existing · {ctx.fmt(r.total_net)}</div>)}
         {runs.length === 0 && <div className="text-xs text-[var(--tinted-grey-500)]">No demands issued yet.</div>}

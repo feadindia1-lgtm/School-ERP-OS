@@ -348,6 +348,16 @@ User choices: currency per school (locked after first demand); approval only abo
 - `_original()` in `fee_account_routes.py` returns the original record on a retry, including after a duplicate-key race. Retrying an approved-but-unapplied adjustment finishes it idempotently. A key reused with different details returns 409 `idempotency_key_reused`. Audit events are only written by the request that created the record.
 - Tests: `test_fees_integrity.py` 22 passed (new tests 80–84), and `test_fees.py` 17 passed after adding keys to its requests. UI unchanged (it already sent one key per dialog).
 
+## Implemented (2026-12-08) — Mid-session admission billing
+- Enrollment `fee_joining_date` (staff-entered, reason, audited; endpoint `PUT /enrollments/{eid}/joining-date`). Only a date after the year start makes a student mid-session. Late records without one are flagged `joining_date_unconfirmed` and billed normally.
+- Settings `mid_session` controls: default policy (full_year by default, next_period, prorate), proration basis (calendar_months or installments), joining month (full by default, days, skip), one-time fees (charge by default, or skip), exceptions_enabled (off by default) and exception_approval (approver by default, or direct). Overrides exist per fee head and per structure item (`mid_session_policy`). Precedence: approved exception > structure item > fee head > school default.
+- `services/fee_midsession.py` holds the math. `schedule_periods` now returns the start and end of the span each period covers. `expected_items` applies the policy and stores `mid_session` on new demands.
+- Generation now requires a `preview_token` from a dry run with the same filters and calculation signature (409 `preview_required` or `preview_outdated`). The preview returns `mid_session` rows, `review` and `issued_differs`. Issued demands are never recalculated.
+- Exceptions live in `fee_mid_session_exceptions`: `/mid-session/exceptions` CRUD plus approve, reject and revoke, using approver roles with a different person, or direct mode.
+- UI: Settings mid-session panel; head and structure-item selects; Fee setup → Mid-session tab (joining dates, review list, exceptions); Billing shows a full-width mid-session calculation panel and "Issue previewed demands" is enabled only after a preview.
+- Tests: `test_fees_midsession.py` 15 passed. test_fees 17 and test_fees_integrity 22 pass with an auto-preview helper. Testing agent iteration 27: all flows pass; mobile overflow and small UX items fixed afterwards.
+- Known limits: transport is not covered (it is billed from the subscription start). A requester cannot reject their own pending exception; they can revoke it.
+
 ## Backlog
 - P1: Prompt 9 online payments (gateway orders, webhooks, reconciliation, duplicate webhooks).
 - P1: Platform audit-log `action` filter plus showing the `reason` (from earlier).

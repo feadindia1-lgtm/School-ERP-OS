@@ -42,7 +42,7 @@ export function ActionDialog({ action, onClose }) {
   const [busy, setBusy] = useState(false);
   useEffect(() => { setVals(Object.fromEntries((action?.fields || []).map((f) => [f.key, f.initial ?? ""]))); }, [action]);
   if (!action) return null;
-  const missing = action.fields.some((f) => f.required && !String(vals[f.key] ?? "").trim());
+  const missing = action.fields.some((f) => (f.required && !String(vals[f.key] ?? "").trim()) || (f.min && String(vals[f.key] ?? "").trim().length < f.min));
   const submit = async () => {
     setBusy(true);
     try { await action.onSubmit(vals); onClose(); } catch (e) { toast.error(formatApiError(e)); } finally { setBusy(false); }
@@ -55,7 +55,7 @@ export function ActionDialog({ action, onClose }) {
         <div className="space-y-3">
           {action.fields.map((f) => (
             <div key={f.key} className="space-y-1">
-              <Label className="overline text-[9px]">{f.label}{f.required ? " *" : ""}</Label>
+              <Label className="overline text-[9px]">{f.label}{f.required ? " *" : ""}{f.min ? ` (at least ${f.min} characters)` : ""}</Label>
               {f.type === "select" ? (
                 <Select value={vals[f.key] || ""} onValueChange={(v) => setVals({ ...vals, [f.key]: v })}>
                   <SelectTrigger data-testid={`dialog-${f.key}`}><SelectValue placeholder="Choose" /></SelectTrigger>
@@ -145,7 +145,7 @@ export const STATUS_CLS = {
 };
 
 export function Pill({ status, testid }) {
-  return <span className={`text-[10px] uppercase tracking-widest font-semibold px-2 py-0.5 ${STATUS_CLS[status] || "bg-[var(--tinted-grey-100)]"}`} data-testid={testid}>{String(status).replace("_", " ")}</span>;
+  return <span className={`text-[10px] uppercase tracking-widest font-semibold px-2 py-0.5 ${STATUS_CLS[status] || "bg-[var(--tinted-grey-100)]"}`} data-testid={testid}>{String(status).replace(/_/g, " ")}</span>;
 }
 
 export async function downloadFile(path, params, fallback) {

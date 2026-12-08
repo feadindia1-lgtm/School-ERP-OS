@@ -142,7 +142,8 @@ async def generate_demands(payload: GenerateIn, request: Request, user: dict = D
                 if len(preview) < 200:
                     preview.append({k: doc[k] for k in ("student_name", "fee_head_name", "period_label", "due_date", "gross", "discount", "net")})
             if it.get("mid_session"):
-                mid_rows.append(_ms_row(studs.get(doc["student_id"], {}), doc["fee_head_name"], p, it["mid_session"], "issued" if prior else "new"))
+                row = _ms_row(studs.get(doc["student_id"], {}), doc["fee_head_name"], p, it["mid_session"], "issued" if prior else "new")
+                mid_rows.append({**row, "issued_amount": prior["gross"] if prior else None})
             continue
         did = doc["_id"]
         try:

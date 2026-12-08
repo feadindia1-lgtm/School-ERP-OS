@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, formatApiError } from "@/lib/api";
+import { useAuth } from "@/context/AuthContext";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -61,7 +62,7 @@ function JoiningDates({ ctx, data, reload }) {
   const [action, setAction] = useState(null);
   const edit = (r) => setAction({
     title: `Joining date — ${r.student_name}`, note: `Within ${data.year_start} to ${data.year_end}. A date after the year start makes this a mid-session admission for demands issued from now on.`,
-    fields: [{ key: "joining_date", label: "Effective joining date", type: "date", initial: r.fee_joining_date || "" }, { key: "reason", label: "Reason", required: true }],
+    fields: [{ key: "joining_date", label: "Effective joining date", type: "date", initial: r.fee_joining_date || "" }, { key: "reason", label: "Reason", required: true, min: 5 }],
     onSubmit: async (v) => {
       await api.put(`${F}/enrollments/${r.enrollment_id}/joining-date`, { academic_year_id: ctx.yearId, joining_date: v.joining_date || null, reason: v.reason });
       toast.success("Joining date saved"); reload();
@@ -91,6 +92,7 @@ function JoiningDates({ ctx, data, reload }) {
 }
 
 function Exceptions({ ctx, heads, cfg }) {
+  const { user: me } = useAuth();
   const [rows, setRows] = useState([]);
   const [action, setAction] = useState(null);
   const load = useCallback(async () => {
@@ -102,7 +104,7 @@ function Exceptions({ ctx, heads, cfg }) {
     title: `Exception — ${s.first_name || ""} ${s.last_name || ""}`, note: cfg.exception_approval === "direct" ? "Takes effect immediately; recorded with your name and reason." : "Needs approval by a different person with an approver role.",
     fields: [{ key: "policy", label: "Policy for this student", type: "select", required: true, options: Object.entries(POLICY_LABEL) },
       { key: "fee_head_id", label: "Fee head (empty = all heads)", type: "select", options: [["all", "All fee heads"], ...heads.filter((h) => h.frequency !== "one_time").map((h) => [h.id, h.name])] },
-      { key: "reason", label: "Reason", required: true }],
+      { key: "reason", label: "Reason", required: true, min: 5 }],
     onSubmit: async (v) => {
       const { data } = await api.post(`${F}/mid-session/exceptions`, { student_id: s.id, academic_year_id: ctx.yearId, policy: v.policy, fee_head_id: v.fee_head_id && v.fee_head_id !== "all" ? v.fee_head_id : null, reason: v.reason });
       toast.success(data.status === "approved" ? "Exception set" : "Exception sent for approval"); load();
@@ -120,7 +122,7 @@ function Exceptions({ ctx, heads, cfg }) {
           <div><b>{x.student_name}</b> · {x.fee_head_name || "All heads"} · {POLICY_LABEL[x.policy]} · <Pill status={x.status} testid={`mid-exc-status-${x.id}`} />
             <div className="text-[var(--tinted-grey-500)]">{x.reason} · requested by {x.requested_by_name}{x.approved_by_name ? ` · approved by ${x.approved_by_name}` : ""}</div></div>
           <div className="flex gap-1">
-            {x.status === "pending" && <><Button size="sm" variant="outline" onClick={() => decide(x, "approve")} data-testid={`btn-exc-approve-${x.id}`}>Approve</Button>
+            {x.status === "pending" && x.requested_by !== me?.id && <><Button size="sm" variant="outline" onClick={() => decide(x, "approve")} data-testid={`btn-exc-approve-${x.id}`}>Approve</Button>
               <Button size="sm" variant="ghost" onClick={() => decide(x, "reject")} data-testid={`btn-exc-reject-${x.id}`}>Reject</Button></>}
             {["pending", "approved"].includes(x.status) && <Button size="sm" variant="ghost" onClick={() => decide(x, "revoke")} data-testid={`btn-exc-revoke-${x.id}`}>Revoke</Button>}
           </div>
@@ -166,7 +168,7 @@ export function MidSessionPreview({ ctx, result }) {
               <td>{r.policy_label}<div className="text-[var(--tinted-grey-500)]">{r.source_label}</div></td>
               <td className="text-right font-mono">{ctx.fmt(r.original)}</td>
               <td className="text-right font-mono">{r.reduction ? `−${ctx.fmt(r.reduction)}` : "—"}</td>
-              <td className="text-right font-mono"><b>{r.status === "excluded" ? "excluded" : ctx.fmt(r.amount)}</b>{r.status === "issued" && <div>(already issued)</div>}</td>
+              <td className="text-right font-mono"><b>{r.status === "excluded" ? "excluded" : ctx.fmt(r.amount)}</b>{r.status === "issued" && <div data-testid={`mid-preview-issued-${i}`}>issued as {ctx.fmt(r.issued_amount)}{r.issued_amount !== r.amount ? " (unchanged)" : ""}</div>}</td>
               <td>{r.rule}<div className="font-mono">{r.formula}</div></td>
             </tr>
           ))}</tbody>
