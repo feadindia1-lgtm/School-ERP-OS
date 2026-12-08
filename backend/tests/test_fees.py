@@ -63,6 +63,13 @@ class _Who:
             c = S["c"]; c.cookies.clear()
             for k, v in S["jar"][self.who].items():
                 c.cookies.set(k, v)
+            body = kw.get("json")
+            if method == "post" and a and str(a[0]).endswith("/demands/generate") and isinstance(body, dict) \
+                    and not body.get("dry_run") and "preview_token" not in body:
+                pv = getattr(c, method)(a[0], json={**body, "dry_run": True})
+                if pv.status_code != 200:
+                    return pv
+                kw["json"] = {**body, "preview_token": pv.json()["preview_token"]}
             return getattr(c, method)(*a, **kw)
         return call
 

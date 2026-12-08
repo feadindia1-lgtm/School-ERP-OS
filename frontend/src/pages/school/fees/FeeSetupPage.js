@@ -9,6 +9,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ActionDialog, F, NoAccess, PageHead, Panel, Pill, StudentPicker, todayLocal, useFeeContext } from "./feeShared";
 import { DataHealthTab } from "./FeeDataHealth";
+import { MidSessionSettingsPanel, MidSessionTab, PolicyPick, POLICY_LABEL } from "./FeeMidSession";
 
 const ROLES = ["school_owner", "principal", "school_admin"];
 
@@ -30,7 +31,7 @@ function SettingsTab({ ctx, heads }) {
   const [f, setF] = useState(null);
   useEffect(() => {
     if (!s) return;
-    setF({ currency: s.currency || "", threshold: ctx.fromMinor(s.approval_threshold), approver_roles: s.approver_roles, receipt_prefix: s.receipt_prefix, sibling: { ...s.sibling, flat: s.sibling.type === "flat" ? ctx.fromMinor(s.sibling.value) : "" } });
+    setF({ currency: s.currency || "", threshold: ctx.fromMinor(s.approval_threshold), approver_roles: s.approver_roles, receipt_prefix: s.receipt_prefix, mid: { ...s.mid_session }, sibling: { ...s.sibling, flat: s.sibling.type === "flat" ? ctx.fromMinor(s.sibling.value) : "" } });
   }, [s]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!f) return null;
   const sib = f.sibling; const setSib = (k, v) => setF({ ...f, sibling: { ...sib, [k]: v } });
@@ -40,6 +41,7 @@ function SettingsTab({ ctx, heads }) {
         currency: f.currency || null, approval_threshold: f.threshold === "" ? null : ctx.toMinor(f.threshold), approver_roles: f.approver_roles,
         receipt_prefix: f.receipt_prefix, default_late_fee: s.default_late_fee,
         sibling: { ...sib, value: sib.type === "flat" ? ctx.toMinor(sib.flat) : Number(sib.value || 0), flat: undefined },
+        mid_session: f.mid,
       });
       toast.success("Fee settings saved"); ctx.reload();
     } catch (e) { toast.error(formatApiError(e)); }
@@ -69,6 +71,7 @@ function SettingsTab({ ctx, heads }) {
         <Field label="Receipt prefix"><Input value={f.receipt_prefix} onChange={(e) => setF({ ...f, receipt_prefix: e.target.value.toUpperCase() })} data-testid="fee-receipt-prefix" /></Field>
         <p className="text-xs text-[var(--tinted-grey-500)]">Refunds always need a second person: the requester can never approve their own refund.</p>
       </Panel>
+      <MidSessionSettingsPanel value={f.mid} onChange={(mid) => setF({ ...f, mid })} heads={heads} onSave={save} />
       <Panel title="Sibling discount" testid="fee-sibling-panel" right={<Switch checked={sib.enabled} onCheckedChange={(v) => setSib("enabled", v)} data-testid="fee-sibling-enabled" />}>
         {!sib.enabled && <p className="text-xs text-[var(--tinted-grey-500)]">Off. No sibling discount is applied to any family.</p>}
         {sib.enabled && (
@@ -99,7 +102,7 @@ function SettingsTab({ ctx, heads }) {
   );
 }
 
-const BLANK_HEAD = { name: "", code: "", category: "", description: "", frequency: "monthly", due_day: 10, service_type: "", late_on: false, late_type: "flat", late_value: "", grace: 0, cap: "", custom: "" };
+const BLANK_HEAD = { name: "", code: "", category: "", description: "", frequency: "monthly", due_day: 10, service_type: "", late_on: false, late_type: "flat", late_value: "", grace: 0, cap: "", custom: "", mid_session_policy: "" };
 
 function HeadsTab({ ctx, heads, reload }) {
   const [f, setF] = useState(BLANK_HEAD);
@@ -107,7 +110,7 @@ function HeadsTab({ ctx, heads, reload }) {
   const set = (k, v) => setF({ ...f, [k]: v });
   const save = async () => {
     const custom = f.frequency === "custom" ? f.custom.split("\n").filter(Boolean).map((l) => { const [key, due_date, amount] = l.split(",").map((x) => x.trim()); return { key, due_date, ...(amount ? { amount: ctx.toMinor(amount) } : {}) }; }) : [];
-    const body = { name: f.name, code: f.code, category: f.category, description: f.description || null, frequency: f.frequency, due_day: Number(f.due_day), custom_schedule: custom,
+    const body = { name: f.name, code: f.code, category: f.category, description: f.description || null, frequency: f.frequency, due_day: Number(f.due_day), custom_schedule: custom, mid_session_policy: f.mid_session_policy || null,
       service_type: f.service_type || null,
       late_fee: f.late_on ? { enabled: true, type: f.late_type, value: f.late_type === "percent" ? Number(f.late_value) : ctx.toMinor(f.late_value), grace_days: Number(f.grace), cap: f.cap === "" ? null : ctx.toMinor(f.cap) } : null };
     try {
@@ -137,6 +140,7 @@ function HeadsTab({ ctx, heads, reload }) {
           <Field label="Service"><Pick value={f.service_type || "none"} onChange={(v) => set("service_type", v === "none" ? "" : v)} testid="head-service" items={[["none", "None"], ["transport", "Transport"], ["hostel", "Hostel"], ["meals", "Meals"], ["other", "Other"]]} /></Field>
         </div>
         {f.frequency === "custom" && <Field label="Installments: key, due date, amount (one per line)"><textarea className="w-full border p-2 text-xs font-mono h-20" value={f.custom} onChange={(e) => set("custom", e.target.value)} placeholder={"T1, 2026-06-20, 300\nT2, 2026-12-20, 300"} data-testid="head-custom" /></Field>}
+        {f.frequency !== "one_time" && <Field label="Mid-session joiners (overrides school default)"><PolicyPick value={f.mid_session_policy || ""} onChange={(v) => set("mid_session_policy", v)} testid="head-mid-session" /></Field>}
         <label className="flex items-center gap-2 text-xs"><Switch checked={f.late_on} onCheckedChange={(v) => set("late_on", v)} data-testid="head-late-enabled" />Late fee</label>
         {f.late_on && (
           <div className="grid grid-cols-2 gap-2">
@@ -152,7 +156,7 @@ function HeadsTab({ ctx, heads, reload }) {
         <div className="lg:col-span-2 space-y-1">
           {heads.map((h) => (
             <div key={h.id} className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--tinted-grey-200)] py-2 text-sm" data-testid={`head-row-${h.code}`}>
-              <div><span className="font-mono text-xs mr-2">{h.code}</span><b>{h.name}</b> <span className="text-xs text-[var(--tinted-grey-500)]">{h.category} · {h.frequency}{h.service_type ? ` · ${h.service_type}` : ""}</span>
+              <div><span className="font-mono text-xs mr-2">{h.code}</span><b>{h.name}</b> <span className="text-xs text-[var(--tinted-grey-500)]">{h.category} · {h.frequency}{h.service_type ? ` · ${h.service_type}` : ""}{h.mid_session_policy ? ` · mid-session: ${POLICY_LABEL[h.mid_session_policy]}` : ""}</span>
                 {!h.is_active && <span className="ml-2"><Pill status="inactive" /></span>}</div>
               <div className="flex gap-1">
                 <Button size="sm" variant="ghost" onClick={() => edit(h)} data-testid={`btn-edit-head-${h.code}`}>Edit</Button>
@@ -184,7 +188,7 @@ function StructuresTab({ ctx, heads }) {
   const toggle = (arr, v) => (arr.includes(v) ? arr.filter((x) => x !== v) : [...arr, v]);
   const save = async () => {
     try {
-      await api.post(`${F}/structures`, { academic_year_id: ctx.yearId, name: f.name, class_ids: f.class_ids, items: f.items.map((i) => ({ fee_head_id: i.fee_head_id, amount: ctx.toMinor(i.amount) })) });
+      await api.post(`${F}/structures`, { academic_year_id: ctx.yearId, name: f.name, class_ids: f.class_ids, items: f.items.map((i) => ({ fee_head_id: i.fee_head_id, amount: ctx.toMinor(i.amount), mid_session_policy: i.mid_session_policy || null })) });
       toast.success("Structure created"); setF({ name: "", class_ids: [], items: [] }); load();
     } catch (e) { toast.error(formatApiError(e)); }
   };
@@ -209,6 +213,7 @@ function StructuresTab({ ctx, heads }) {
                 <input type="checkbox" checked={!!it} onChange={() => setF({ ...f, items: it ? f.items.filter((i) => i !== it) : [...f.items, { fee_head_id: h.id, amount: "" }] })} data-testid={`structure-head-${h.code}`} />
                 <span className="w-40">{h.name} <span className="text-xs text-[var(--tinted-grey-500)]">({h.frequency})</span></span>
                 {it && <Input className="w-32 h-8" value={it.amount} onChange={(e) => setF({ ...f, items: f.items.map((i) => (i === it ? { ...i, amount: e.target.value } : i)) })} data-testid={`structure-amount-${h.code}`} />}
+                {it && h.frequency !== "one_time" && <PolicyPick small value={it.mid_session_policy || ""} onChange={(v) => setF({ ...f, items: f.items.map((i) => (i === it ? { ...i, mid_session_policy: v } : i)) })} testid={`structure-mid-${h.code}`} />}
               </div>
             );
           })}
@@ -320,12 +325,14 @@ export default function FeeSetupPage() {
           <TabsTrigger value="structures" data-testid="tab-fee-structures">Structures</TabsTrigger>
           <TabsTrigger value="transport" data-testid="tab-fee-transport">Transport</TabsTrigger>
           <TabsTrigger value="health" data-testid="tab-fee-health">Data health</TabsTrigger>
+          <TabsTrigger value="midsession" data-testid="tab-fee-midsession">Mid-session</TabsTrigger>
         </TabsList>
         <TabsContent value="settings"><SettingsTab ctx={ctx} heads={heads} /></TabsContent>
         <TabsContent value="heads"><HeadsTab ctx={ctx} heads={heads} reload={loadHeads} /></TabsContent>
         <TabsContent value="structures"><StructuresTab ctx={ctx} heads={heads} /></TabsContent>
         <TabsContent value="transport"><TransportTab ctx={ctx} heads={heads} /></TabsContent>
         <TabsContent value="health"><DataHealthTab ctx={ctx} /></TabsContent>
+        <TabsContent value="midsession"><MidSessionTab ctx={ctx} heads={heads} /></TabsContent>
       </Tabs>
     </div>
   );

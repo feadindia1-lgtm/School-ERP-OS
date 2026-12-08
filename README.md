@@ -141,6 +141,55 @@ generation reports them as `enrollment_needs_mapping` with the reason. Fix them 
 pick the class and section (the enrollment keeps its ID; the change is audited). Students with two active
 enrollments must be corrected in the student record. Already-issued demands and payments are never changed.
 
+### Mid-session admissions
+
+**Who counts:** only enrollments with a staff-entered **effective joining date** after the academic year's start
+(Fee setup → Mid-session → *Set joining date*; reason required, audited). Enrollments without one follow the normal
+schedule; if their record starts after the year began they are flagged "needs joining date" in the preview and the
+Mid-session tab instead of being guessed.
+
+**Setup (Fee setup → Settings → Mid-session admissions):** school default (initially *Full academic-year charge*),
+proration basis, joining-month treatment, one-time fee rule, and whether student exceptions are allowed and how
+they are approved. Optional overrides: per fee head (Heads form) and per structure item (chosen when the structure is
+created; issued structures cannot be edited). **Precedence:** approved student exception (only when exceptions are
+on) > structure-item override > fee-head override > school default.
+
+**Rules** (E = joining date; each fee head's own schedule defines its periods: a month, a quarter / half-year, the
+whole year for annual, and for custom installments from its due date to the day before the next one):
+
+| Policy | Before E | Period in progress on E | After E |
+|---|---|---|---|
+| Full academic-year charge | full | full | full |
+| Start from next billing period | excluded | excluded (unless it starts on E) | full |
+| Prorate – remaining installments | excluded | full | full |
+| Prorate – calendar months | excluded | amount × months left ÷ months in period | full |
+
+For calendar months, the joining month counts as 1 (*full month*, default), 0 (*skip*) or days left ÷ days in that
+month (*prorate by days*, so leap-year February uses 29). Custom schedules always use remaining installments. Amounts
+are in the school currency's smallest unit, rounded half-up. The reduction stays on the period it belongs to, so each
+remaining demand shows its own amount. **One-time fees** (e.g. admission) are never prorated: *charge once in full*
+(default) or *do not bill mid-session joiners*.
+
+**Worked examples** (year 1 Apr 2027 – 31 Mar 2028, joining date 15 Oct 2027):
+- Monthly tuition ₹1,000, prorate, full month: Apr–Sep excluded; Oct ₹1,000; Nov–Mar ₹1,000 each.
+- Same with prorate by days: Oct = ₹1,000 × 17/31 = ₹548.39.
+- Annual fee ₹12,000, prorate, full month: ₹12,000 × 6/12 = ₹6,000 (Oct–Mar). With prorate by days: × (5 + 17/31)/12 = ₹5,548.39. With skip: ₹5,000.
+- Quarterly ₹3,000, start from next period: Q3 (Oct–Dec) started 1 Oct, so billing starts at Q4 (Jan); joining 1 Oct instead bills Q3.
+- Joining 15 Feb 2028, monthly ₹1,000, prorate by days: Feb = ₹1,000 × 15/29 = ₹517.24.
+
+**Issuing:** Billing → *Preview* shows, per student and fee head: period dates, joining date, policy and where it came
+from, original amount, change, final amount and the formula, plus excluded periods. *Issue previewed demands* only
+works with that preview, and is refused with "preview again" if setup, joining dates or filters changed in between, so
+the issued amounts are always the previewed ones. Re-running never duplicates a demand. Already-issued demands are never
+recalculated; the preview lists any that differ from today's rules so you can correct them with an adjustment or waiver.
+
+**Student exceptions** (when allowed): pick a policy for one student (all heads or one head) with a reason. With
+*request + different approver*, an approver role (not the requester) must approve it before it applies; with *fee staff
+set directly*, it applies at once. Exceptions can be revoked; every step is in the audit log.
+
+**Not covered:** transport is billed from each subscription's own start date (unchanged). The policy affects demands
+only; it does not change concessions already approved.
+
 
 ## Tests
 
@@ -153,6 +202,7 @@ cd backend && python -m pytest tests/test_tt_review_workbook_edge.py -n 0 -q
 cd backend && python -m pytest tests/test_tt_half_day.py -q
 cd backend && python -m pytest tests/test_fees.py -q
 cd backend && python -m pytest tests/test_fees_integrity.py -q
+cd backend && python -m pytest tests/test_fees_midsession.py -q
 ```
 
 Run the two fee suites as separate commands (each pins its own throw-away database).

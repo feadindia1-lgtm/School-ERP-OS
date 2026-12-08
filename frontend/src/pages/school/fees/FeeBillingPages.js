@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ActionDialog, F, NoAccess, PageHead, Panel, Pill, todayLocal, useFeeContext } from "./feeShared";
+import { MidSessionPreview } from "./FeeMidSession";
 
 export function FeeBillingPage() {
   const ctx = useFeeContext();
@@ -22,11 +23,12 @@ export function FeeBillingPage() {
   const generate = async (dry) => {
     try {
       setBusy(true);
-      const { data } = await api.post(`${F}/demands/generate`, { academic_year_id: ctx.yearId, up_to_date: upTo || null, dry_run: dry });
+      const { data } = await api.post(`${F}/demands/generate`, { academic_year_id: ctx.yearId, up_to_date: upTo || null, dry_run: dry, preview_token: dry ? null : result?.preview_token });
       setResult(data);
       if (!dry) { toast.success(`${data.created} demand(s) issued, ${data.already_issued} already existed`); loadRuns(); ctx.reload(); }
-    } catch (e) { toast.error(formatApiError(e)); } finally { setBusy(false); }
+    } catch (e) { toast.error(formatApiError(e)); if (!dry) setResult(null); } finally { setBusy(false); }
   };
+  const ready = result?.dry_run && result.preview_token;
   const late = async () => {
     try { const { data } = await api.post(`${F}/late-fees/apply`, { academic_year_id: ctx.yearId, as_of: asOf }); toast.success(`Late fees: ${data.demands_charged} demand(s), ${ctx.fmt(data.total_late_fee)}`); }
     catch (e) { toast.error(formatApiError(e)); }
@@ -37,10 +39,11 @@ export function FeeBillingPage() {
       <PageHead title="Billing" sub="Issue demands from assigned structures and transport. Running it again never creates duplicates for the same student, fee head and period." ctx={ctx} />
       <div className="grid lg:grid-cols-2 gap-6">
         <Panel title="Issue demands" testid="generate-panel">
-          <div className="space-y-1"><Label className="overline text-[9px]">Bill periods due up to</Label><Input type="date" value={upTo} onChange={(e) => setUpTo(e.target.value)} data-testid="generate-up-to" /></div>
+          <div className="space-y-1"><Label className="overline text-[9px]">Bill periods due up to</Label><Input type="date" value={upTo} onChange={(e) => { setUpTo(e.target.value); setResult(null); }} data-testid="generate-up-to" /></div>
+          <p className="text-xs text-[var(--tinted-grey-500)]">Preview first: issuing uses exactly the previewed calculation. If setup changes in between, you will be asked to preview again.</p>
           <div className="flex gap-2">
             <Button variant="outline" onClick={() => generate(true)} disabled={!ctx.yearId || busy} data-testid="btn-generate-preview">Preview</Button>
-            <Button onClick={() => generate(false)} disabled={!ctx.yearId || busy} data-testid="btn-generate-issue">Issue demands</Button>
+            <Button onClick={() => generate(false)} disabled={!ctx.yearId || busy || !ready} data-testid="btn-generate-issue">Issue previewed demands</Button>
           </div>
           {result && (
             <div className="text-xs space-y-1" data-testid="generate-result">
@@ -49,6 +52,7 @@ export function FeeBillingPage() {
               {result.skipped.some((s) => s.reason === "enrollment_needs_mapping") && <div className="text-amber-800" data-testid="generate-needs-mapping">{result.skipped.filter((s) => s.reason === "enrollment_needs_mapping").length} student(s) not billed because their enrollment matches no class or more than one class/section. Map them in Fee setup → Data health, then generate again.</div>}
               {result.ledger_repaired > 0 && <div className="text-emerald-700" data-testid="generate-ledger-repaired">{result.ledger_repaired} missing ledger entr(ies) from an earlier interrupted run were written.</div>}
               {result.preview.slice(0, 12).map((p, i) => <div key={i} className="font-mono">{p.student_name} · {p.fee_head_name} · {p.period_label} · {ctx.fmt(p.net)}{p.discount ? ` (−${ctx.fmt(p.discount)})` : ""}</div>)}
+              <MidSessionPreview ctx={ctx} result={result} />
             </div>
           )}
         </Panel>

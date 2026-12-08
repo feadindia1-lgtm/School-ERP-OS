@@ -14,6 +14,9 @@ from app.services.audit_service import log_event
 router = APIRouter(prefix="/school/fees", tags=["fees"])
 
 
+MID_POLICY = "^(full_year|next_period|prorate)$"
+
+
 class LateFeeRule(BaseModel):
     enabled: bool = False
     type: str = Field("flat", pattern="^(flat|percent|per_day)$")
@@ -35,6 +38,15 @@ class SiblingRule(BaseModel):
     stackable: bool = False
 
 
+class MidSessionRule(BaseModel):
+    default_policy: str = Field("full_year", pattern=MID_POLICY)
+    proration_basis: str = Field("calendar_months", pattern="^(calendar_months|installments)$")
+    joining_month: str = Field("full", pattern="^(full|days|skip)$")
+    one_time: str = Field("charge", pattern="^(charge|skip)$")
+    exceptions_enabled: bool = False
+    exception_approval: str = Field("approver", pattern="^(approver|direct)$")
+
+
 class SettingsIn(BaseModel):
     currency: str | None = None
     approval_threshold: int | None = Field(None, ge=0)
@@ -42,6 +54,7 @@ class SettingsIn(BaseModel):
     receipt_prefix: str = Field("RCPT", pattern="^[A-Z0-9]{2,8}$")
     default_late_fee: LateFeeRule | None = None
     sibling: SiblingRule = Field(default_factory=SiblingRule)
+    mid_session: MidSessionRule | None = None
 
 
 def _validate_rule(r: LateFeeRule | SiblingRule | None):
@@ -71,7 +84,8 @@ async def put_settings(payload: SettingsIn, request: Request, user: dict = Depen
     _validate_rule(payload.default_late_fee); _validate_rule(payload.sibling)
     doc = {"currency": cur, "approval_threshold": payload.approval_threshold, "approver_roles": payload.approver_roles,
            "receipt_prefix": payload.receipt_prefix, "default_late_fee": payload.default_late_fee.model_dump() if payload.default_late_fee else None,
-           "sibling": payload.sibling.model_dump(), "updated_at": F.now(), "updated_by": user["id"]}
+           "sibling": payload.sibling.model_dump(), "updated_at": F.now(), "updated_by": user["id"],
+           "mid_session": payload.mid_session.model_dump() if payload.mid_session else old["mid_session"]}
     await db.fee_settings.update_one({"tenant_id": tid}, {"$set": doc, "$setOnInsert": {"tenant_id": tid, "currency_locked": False}}, upsert=True)
     await log_event(action="fees.settings.update", resource="fee_settings", resource_id=tid, tenant_id=tid, actor=user, request=request,
                     old_value={k: old.get(k) for k in doc if k != "updated_at"}, new_value={k: v for k, v in doc.items() if k != "updated_at"})
@@ -91,6 +105,7 @@ class FeeHeadIn(BaseModel):
     custom_schedule: list[dict] = Field(default_factory=list)
     service_type: str | None = Field(None, pattern="^(transport|hostel|meals|other)$")
     late_fee: LateFeeRule | None = None
+    mid_session_policy: str | None = Field(None, pattern=MID_POLICY)
 
 
 async def _check_head(db, tid, p: FeeHeadIn, exclude=None):
@@ -197,6 +212,7 @@ class StructureItem(BaseModel):
     frequency: str | None = None
     due_day: int | None = Field(None, ge=1, le=28)
     custom_schedule: list[dict] = Field(default_factory=list)
+    mid_session_policy: str | None = Field(None, pattern=MID_POLICY)
 
 
 class StructureIn(BaseModel):

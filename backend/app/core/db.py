@@ -81,6 +81,9 @@ async def ensure_indexes() -> None:
     await db.fee_refunds.create_index([("tenant_id", 1), ("idempotency_key", 1)], unique=True, **_str("idempotency_key"))
     await db.fee_payment_batches.create_index([("tenant_id", 1), ("idempotency_key", 1)], unique=True)
     await db.fee_payment_batches.create_index([("tenant_id", 1), ("academic_year_id", 1), ("status", 1)])
+    await db.fee_mid_session_exceptions.create_index([("tenant_id", 1), ("academic_year_id", 1), ("student_id", 1), ("status", 1)])
+    await db.fee_generation_previews.create_index([("tenant_id", 1), ("token", 1)], unique=True)
+    await db.fee_generation_previews.create_index("created_at", expireAfterSeconds=86400)
 
     await db.login_attempts.create_index("identifier")
     await db.login_attempts.create_index("last_attempt", expireAfterSeconds=86400)

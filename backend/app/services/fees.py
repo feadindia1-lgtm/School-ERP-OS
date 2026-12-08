@@ -3,7 +3,7 @@
 All amounts are integers in the currency's minor unit (e.g. paise). Percent values are plain numbers (12.5 = 12.5%).
 """
 import calendar
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 
 from bson import ObjectId
@@ -64,7 +64,29 @@ def _due(y: int, m: int, day: int) -> str:
 
 
 def schedule_periods(freq: str, year_start: str, year_end: str, due_day: int = 10, custom: list | None = None) -> list[dict]:
-    """Billing periods for one academic year: [{key, label, due_date, amount?}] (amount only for custom)."""
+    """Billing periods for one academic year: [{key, label, due_date, start, end, amount?}] (amount only for custom).
+
+    start/end is the span a period covers: its month(s) for monthly/quarterly/half-yearly, the whole year for annual and
+    one-time, and for custom installments from its due date to the day before the next one (first from year start).
+    """
+    rows = _schedule_periods(freq, year_start, year_end, due_day, custom)
+    s, e = parse_date(year_start), parse_date(year_end)
+    for i, r in enumerate(rows):
+        if freq == "custom":
+            r["start"] = year_start if i == 0 else r["due_date"]
+            r["end"] = (parse_date(rows[i + 1]["due_date"]) - timedelta(days=1)).isoformat() if i + 1 < len(rows) else year_end
+        elif freq in ("annual", "one_time"):
+            r["start"], r["end"] = year_start, year_end
+        else:
+            y, m = r.pop("_ym")
+            n = {"monthly": 1, "quarterly": 3, "half_yearly": 6}[freq] - 1
+            ey, em = y + (m - 1 + n) // 12, (m - 1 + n) % 12 + 1
+            r["start"] = max(date(y, m, 1), s).isoformat()
+            r["end"] = min(date(ey, em, calendar.monthrange(ey, em)[1]), e).isoformat()
+    return rows
+
+
+def _schedule_periods(freq: str, year_start: str, year_end: str, due_day: int = 10, custom: list | None = None) -> list[dict]:
     s, e = parse_date(year_start), parse_date(year_end)
     months = []
     y, m = s.year, s.month
@@ -87,12 +109,12 @@ def schedule_periods(freq: str, year_start: str, year_end: str, due_day: int = 1
             err(422, "invalid_schedule", "Custom schedule needs at least one installment")
         return sorted(rows, key=lambda r: r["due_date"])
     if freq == "monthly":
-        return [{"key": f"{y}-{m:02d}", "label": date(y, m, 1).strftime("%b %Y"), "due_date": _due(y, m, due_day)} for y, m in months]
+        return [{"key": f"{y}-{m:02d}", "label": date(y, m, 1).strftime("%b %Y"), "due_date": _due(y, m, due_day), "_ym": (y, m)} for y, m in months]
     step = {"quarterly": 3, "half_yearly": 6}.get(freq)
     if step:
         tag = "Q" if step == 3 else "H"
         return [{"key": f"{tag}{i + 1}", "label": f"{'Quarter' if step == 3 else 'Half'} {i + 1} ({date(*months[j], 1).strftime('%b %Y')})",
-                 "due_date": _due(*months[j], due_day)} for i, j in enumerate(range(0, len(months), step))]
+                 "due_date": _due(*months[j], due_day), "_ym": months[j]} for i, j in enumerate(range(0, len(months), step))]
     if freq in ("annual", "one_time"):
         return [{"key": "ANNUAL" if freq == "annual" else "ONCE", "label": "Annual" if freq == "annual" else "One-time",
                  "due_date": _due(*months[0], due_day)}]
@@ -234,7 +256,12 @@ async def get_settings(db, tid: str) -> dict:
     return {"currency": s.get("currency"), "currency_locked": bool(s.get("currency_locked")),
             "approval_threshold": s.get("approval_threshold"), "approver_roles": s.get("approver_roles") or DEFAULT_APPROVER_ROLES,
             "receipt_prefix": s.get("receipt_prefix") or "RCPT", "default_late_fee": s.get("default_late_fee"),
-            "sibling": {**DEFAULT_SIBLING, **(s.get("sibling") or {})}, "updated_at": s.get("updated_at")}
+            "sibling": {**DEFAULT_SIBLING, **(s.get("sibling") or {})}, "updated_at": s.get("updated_at"),
+            "mid_session": {**DEFAULT_MID_SESSION, **(s.get("mid_session") or {})}}
+
+
+DEFAULT_MID_SESSION = {"default_policy": "full_year", "proration_basis": "calendar_months", "joining_month": "full", "one_time": "charge",
+                       "exceptions_enabled": False, "exception_approval": "approver"}
 
 
 def needs_approval(st: dict, amount: int) -> bool:
@@ -353,21 +380,60 @@ async def year_enrollments(db, tid: str, yid: str, student_ids: list[str] | None
 async def expected_items(db, tid: str, yid: str, student_ids: list[str] | None = None) -> tuple[list[dict], list[dict]]:
     """Every (student, fee head, billing period) the school's setup says should be billed this year.
 
-    Returns (items, skipped). Item: student_id, enrollment, head, source, source_id, period{key,label,due_date}, gross.
+    Returns (items, skipped). Item: student_id, enrollment, head, source, source_id, period{key,label,due_date,start,end}, gross,
+    and `mid_session` (policy, source, formula...) when a mid-session policy changed or confirmed the amount.
+    Skipped also carries `mid_session_excluded` periods and `joining_date_unconfirmed` review flags.
     """
+    from app.services import fee_midsession as M
     year = await db.academic_years.find_one({"_id": oid(yid), "tenant_id": tid})
     if not year:
         err(404, "not_found", "Academic year not found")
     enrolls = await year_enrollments(db, tid, yid, student_ids)
     heads = {str(h["_id"]): h for h in await db.fee_heads.find({"tenant_id": tid}).to_list(2000)}
-    items, skipped = [], []
+    fst = await get_settings(db, tid)
+    cfg = fst["mid_session"]
+    excs = {}
+    if cfg["exceptions_enabled"]:
+        for x in await db.fee_mid_session_exceptions.find({"tenant_id": tid, "academic_year_id": yid, "status": "approved",
+                                                            "student_id": {"$in": list(enrolls)}}).to_list(20000):
+            excs[(x["student_id"], x.get("fee_head_id"))] = x
+    items, skipped, flagged = [], [], set()
 
-    def add(enr, head, source, source_id, periods, amount, extra=None):
+    def add(enr, head, source, source_id, periods, amount, extra=None, item=None):
+        sid, hid = enr["student_id"], str(head["_id"])
+        eff, freq = M.effective_date(enr, year), (item or {}).get("frequency") or head["frequency"]
+        if not eff and M.needs_review(enr, year) and sid not in flagged:
+            flagged.add(sid)
+            skipped.append({"student_id": sid, "enrollment_id": str(enr["_id"]), "reason": "joining_date_unconfirmed",
+                            "recorded_start": str(enr.get("start_date"))[:10],
+                            "message": "Enrollment record starts after the year began but has no joining date; billed on the normal schedule"})
+        policy = src = None
+        if eff and source == "structure":
+            if freq == "one_time":
+                policy, src = ("full_year" if cfg["one_time"] == "charge" else "skip"), "one_time"
+            else:
+                exc = excs.get((sid, hid)) or excs.get((sid, None))
+                policy, src = M.resolve(cfg, head, item, exc)
         for p in periods:
             gross = int(p.get("amount", amount))
-            if gross > 0:
-                items.append({"student_id": enr["student_id"], "enrollment": enr, "head": head, "source": source,
-                              "source_id": source_id, "period": p, "gross": gross, **(extra or {})})
+            if gross <= 0:
+                continue
+            ms = None
+            if policy == "skip":
+                ms = {"policy": "skip", "original": gross, "amount": 0, "reduction": gross, "effective_date": eff.isoformat(),
+                      "rule": "One-time fee not billed to mid-session joiners (school setting)", "formula": "excluded"}
+            elif policy:
+                ms = M.charge(policy, cfg, freq, p, gross, eff, fst["currency"])
+            if ms:
+                ms.update({"source": src, "source_label": M.SOURCES[src], "policy_label": M.LABELS.get(ms["policy"], "Not billed"),
+                           "exception_id": str(exc["_id"]) if src == "student_exception" else None})
+                if ms["amount"] <= 0:
+                    skipped.append({"student_id": sid, "fee_head_id": hid, "reason": "mid_session_excluded", "period": p, "mid_session": ms,
+                                    "fee_head_name": head["name"]})
+                    continue
+                gross = ms["amount"]
+            items.append({"student_id": sid, "enrollment": enr, "head": head, "source": source,
+                          "source_id": source_id, "period": p, "gross": gross, "mid_session": ms, **(extra or {})})
 
     aq = {"tenant_id": tid, "academic_year_id": yid, "status": "active", "student_id": {"$in": list(enrolls)}}
     assigns = await db.fee_assignments.find(aq).to_list(50000)
@@ -391,7 +457,7 @@ async def expected_items(db, tid: str, yid: str, student_ids: list[str] | None =
             freq = it.get("frequency") or head["frequency"]
             periods = schedule_periods(freq, year["start_date"], year["end_date"], it.get("due_day") or head.get("due_day") or 10,
                                        it.get("custom_schedule") or head.get("custom_schedule"))
-            add(enr, head, "structure", a["structure_id"], periods, it["amount"])
+            add(enr, head, "structure", a["structure_id"], periods, it["amount"], item=it)
     subs = await db.fee_transport_subscriptions.find({"tenant_id": tid, "academic_year_id": yid, "status": "active",
                                                       "student_id": {"$in": list(enrolls)}}).to_list(50000)
     for s in subs:

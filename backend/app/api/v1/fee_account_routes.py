@@ -279,6 +279,9 @@ async def create_adjustment(payload: AdjustmentIn, request: Request, user: dict 
     if not d:
         F.err(404, "not_found", "Demand not found")
     if payload.kind != "increase" and payload.amount > d["outstanding"]:
+        dup = await _original(db.fee_adjustments, tid, payload.idempotency_key, want, "adjustment")
+        if dup:
+            return await _adjustment_retry(db, tid, user, dup)
         F.err(422, "exceeds_outstanding", "A decrease or waiver cannot exceed the outstanding amount. Refund paid money instead.")
     st = await F.get_settings(db, tid)
     pending = payload.kind != "increase" and F.needs_approval(st, payload.amount)
@@ -361,6 +364,9 @@ async def request_refund(payload: RefundIn, request: Request, user: dict = Depen
     pending = sum(r["amount"] for r in await db.fee_refunds.find({"tenant_id": tid, "payment_id": payload.payment_id, "status": "requested"}).to_list(100))
     available = pay["amount"] - pay.get("refunded_total", 0) - pending
     if payload.amount > available:
+        dup = await _original(db.fee_refunds, tid, payload.idempotency_key, want, "refund request")
+        if dup:
+            return {**F.out(dup), "duplicate": True}
         F.err(422, "exceeds_refundable", f"At most {F.money(available, pay['currency'])} can still be refunded from this payment")
     doc = {**payload.model_dump(), "refund_date": want["refund_date"], "tenant_id": tid,
            "student_id": pay["student_id"], "academic_year_id": pay["academic_year_id"], "enrollment_id": pay["enrollment_id"],

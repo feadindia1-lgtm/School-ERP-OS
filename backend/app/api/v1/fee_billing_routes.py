@@ -27,6 +27,25 @@ class GenerateIn(BaseModel):
     section_id: str | None = None
     student_ids: list[str] | None = None
     dry_run: bool = False
+    preview_token: str | None = None
+
+
+PREVIEW_TTL_MIN = 60
+
+
+def _signature(payload: GenerateIn, rows: list) -> str:
+    import hashlib, json
+    f = {k: getattr(payload, k) for k in ("academic_year_id", "up_to_date", "class_id", "section_id")}
+    f["student_ids"] = sorted(payload.student_ids) if payload.student_ids is not None else None
+    lines = sorted((d["student_id"], d["fee_head_id"], d["period_key"], d["gross"], d["discount"], d["enrollment_id"]) for _, d, _ in rows)
+    return hashlib.sha256(json.dumps([f, lines]).encode()).hexdigest()
+
+
+def _ms_row(s: dict, head_name: str, p: dict, ms: dict, status: str) -> dict:
+    return {"student_id": s.get("id"), "student_name": _name(s), "admission_number": s.get("admission_number"), "fee_head_name": head_name,
+            "period_label": p["label"], "due_date": p["due_date"], "period_start": p["start"], "period_end": p["end"], "status": status,
+            **{k: ms.get(k) for k in ("policy", "policy_label", "source", "source_label", "effective_date", "original", "reduction",
+                                      "amount", "rule", "formula")}}
 
 
 async def _students(db, tid, ids):
@@ -56,8 +75,13 @@ async def generate_demands(payload: GenerateIn, request: Request, user: dict = D
         concs.setdefault(c["student_id"], []).append(F.out(c))
     run_id = str(uuid.uuid4())
     created, existing, repaired, total, preview, seen = 0, 0, 0, 0, [], set()
-    if items and not payload.dry_run and not st["currency_locked"]:
-        await db.fee_settings.update_one({"tenant_id": tid}, {"$set": {"currency_locked": True}})
+    excluded = [x for x in skipped if x["reason"] == "mid_session_excluded" and (not up_to or x["period"]["due_date"] <= up_to)]
+    review = [x for x in skipped if x["reason"] == "joining_date_unconfirmed"]
+    skipped = [x for x in skipped if x["reason"] not in ("mid_session_excluded", "joining_date_unconfirmed")]
+    studs.update(await _students(db, tid, sorted({x["student_id"] for x in excluded + review} - set(studs))))
+    for k, s in studs.items():
+        s["id"] = k
+    rows = []
     for it in items:
         head, enr, p, sid = it["head"], it["enrollment"], it["period"], it["student_id"]
         hid = str(head["_id"])
@@ -80,7 +104,7 @@ async def generate_demands(payload: GenerateIn, request: Request, user: dict = D
                "service": it.get("service"), "period_key": p["key"], "period_label": p["label"], "due_date": p["due_date"],
                "gross": it["gross"], "discount": discount, "discount_lines": lines, "late_fee": 0, "adjustment_total": 0,
                "net": it["gross"] - discount, "paid": 0, "outstanding": it["gross"] - discount, "currency": st["currency"],
-               "generation_run_id": run_id, "created_at": F.now(), "created_by": user["id"]}
+               "mid_session": it.get("mid_session"), "generation_run_id": run_id, "created_at": F.now(), "created_by": user["id"]}
         doc["status"] = F.demand_status(doc)
         base = {"student_id": sid, "academic_year_id": yid, "enrollment_id": doc["enrollment_id"], "family_id": doc["family_id"],
                 "demand_id": str(did), "fee_head_id": hid, "entry_date": p["due_date"]}
@@ -90,14 +114,37 @@ async def generate_demands(payload: GenerateIn, request: Request, user: dict = D
                                                                          description=f"{ln['name']} on {head['name']} \u2014 {p['label']}"))
                                for i, ln in enumerate(lines)]
         ident = {"tenant_id": tid, "academic_year_id": yid, "student_id": sid, "fee_head_id": hid, "period_key": p["key"]}
+        rows.append((it, doc, ident))
+    sig = _signature(payload, rows)
+    if not payload.dry_run:
+        pv = await db.fee_generation_previews.find_one({"tenant_id": tid, "token": payload.preview_token or "-"})
+        if not pv or F.now() - pv["created_at"].replace(tzinfo=F.now().tzinfo) > __import__("datetime").timedelta(minutes=PREVIEW_TTL_MIN):
+            F.err(409, "preview_required", "Preview the demands first, review the calculation, then issue from that preview")
+        if pv["signature"] != sig:
+            F.err(409, "preview_outdated", "Fee setup, enrollments or filters changed since this preview. Preview again before issuing.")
+        if rows and not st["currency_locked"]:
+            await db.fee_settings.update_one({"tenant_id": tid}, {"$set": {"currency_locked": True}})
+    mid_rows, differs = [], []
+    for x in excluded:
+        mid_rows.append(_ms_row(studs.get(x["student_id"], {}), x["fee_head_name"], x["period"], x["mid_session"], "excluded"))
+    for it, doc, ident in rows:
+        p = it["period"]
         if payload.dry_run:
-            if await db.fee_demands.find_one(ident, {"_id": 1}):
+            prior = await db.fee_demands.find_one(ident, {"gross": 1})
+            if prior:
                 existing += 1
+                if prior["gross"] != doc["gross"]:
+                    differs.append({"student_name": doc["student_name"], "admission_number": doc["admission_number"], "fee_head_name": doc["fee_head_name"],
+                                    "period_label": doc["period_label"], "issued_gross": prior["gross"], "calculated_gross": doc["gross"],
+                                    "demand_id": str(prior["_id"])})
             else:
                 created += 1; total += doc["net"]
                 if len(preview) < 200:
                     preview.append({k: doc[k] for k in ("student_name", "fee_head_name", "period_label", "due_date", "gross", "discount", "net")})
+            if it.get("mid_session"):
+                mid_rows.append(_ms_row(studs.get(doc["student_id"], {}), doc["fee_head_name"], p, it["mid_session"], "issued" if prior else "new"))
             continue
+        did = doc["_id"]
         try:
             res = await db.fee_demands.update_one(ident, {"$setOnInsert": doc}, upsert=True)
         except DuplicateKeyError:
@@ -113,11 +160,21 @@ async def generate_demands(payload: GenerateIn, request: Request, user: dict = D
         await P.flush_ledger(db, "fee_demands", did)
     summary = {"run_id": run_id, "dry_run": payload.dry_run, "created": created, "already_issued": existing, "ledger_repaired": repaired, "skipped": skipped,
                "total_net": total, "currency": st["currency"], "students": len(sids)}
+    if payload.dry_run:
+        token = uuid.uuid4().hex
+        await db.fee_generation_previews.insert_one({"tenant_id": tid, "token": token, "signature": sig, "academic_year_id": yid,
+                                                     "filters": payload.model_dump(exclude={"preview_token"}), "created_by": user["id"], "created_at": F.now()})
+        mid_rows.sort(key=lambda r: (r["student_name"], r["fee_head_name"], r["due_date"]))
+        return {**summary, "preview": preview, "preview_token": token, "mid_session": mid_rows[:1000], "issued_differs": differs[:500],
+                "review": [{"student_id": x["student_id"], "student_name": _name(studs.get(x["student_id"], {})), "enrollment_id": x["enrollment_id"],
+                            "recorded_start": x["recorded_start"], "message": x["message"]} for x in review],
+                "mid_session_settings": st["mid_session"]}
     if not payload.dry_run:
         await db.fee_generation_runs.insert_one({**summary, "tenant_id": tid, "academic_year_id": yid, "up_to_date": up_to,
                                                  "filters": payload.model_dump(), "created_at": F.now(), "created_by": user["id"]})
         await log_event(action="fees.demands.generate", resource="fee_generation_run", resource_id=run_id, tenant_id=tid, actor=user,
-                        request=request, new_value=payload.model_dump(), metadata={k: summary[k] for k in ("created", "already_issued", "total_net")})
+                        request=request, new_value=payload.model_dump(), metadata={k: summary[k] for k in ("created", "already_issued", "total_net")}
+                        | {"mid_session_lines": sum(1 for it, _, _ in rows if it.get("mid_session"))})
     return {**summary, "preview": preview}
 
 
