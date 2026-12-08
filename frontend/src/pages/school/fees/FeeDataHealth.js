@@ -42,13 +42,16 @@ function Recovery() {
 function MapRow({ r, classes, yearId, onDone }) {
   const [cid, setCid] = useState("");
   const [sec, setSec] = useState("");
+  const [busy, setBusy] = useState(false);
   const cls = classes.find((c) => c.id === cid);
+  const dupName = (c) => classes.filter((x) => x.name.trim().toLowerCase() === c.name.trim().toLowerCase()).length > 1;
   const save = async () => {
+    setBusy(true);
     try {
       const { data } = await api.post(`${F}/enrollment-mapping/${r.enrollment_id}`, { academic_year_id: yearId, class_id: cid, section_id: sec || null });
       toast.success(data.structures_assigned.length ? `${r.student_name} mapped and added to ${data.structures_assigned.join(", ")}. Generate demands to bill them.`
         : `${r.student_name} mapped. No fee structure is assigned to that class yet — assign one in Structures, then generate demands.`); onDone();
-    } catch (e) { toast.error(formatApiError(e)); }
+    } catch (e) { toast.error(formatApiError(e)); } finally { setBusy(false); }
   };
   return (
     <div className="border-t py-2 text-xs space-y-1" data-testid={`mapping-row-${r.enrollment_id}`}>
@@ -57,10 +60,10 @@ function MapRow({ r, classes, yearId, onDone }) {
       {r.mappable ? (
         <div className="flex flex-wrap gap-2 items-center">
           <Select value={cid} onValueChange={(v) => { setCid(v); setSec(""); }}><SelectTrigger className="w-44 h-8" data-testid={`mapping-class-${r.enrollment_id}`}><SelectValue placeholder="Class" /></SelectTrigger>
-            <SelectContent>{classes.map((c) => <SelectItem key={c.id} value={c.id}>{c.name} ({c.id.slice(-4)})</SelectItem>)}</SelectContent></Select>
+            <SelectContent>{classes.map((c) => <SelectItem key={c.id} value={c.id}>{c.name}{dupName(c) ? ` (code ${c.code || "-"})` : ""}</SelectItem>)}</SelectContent></Select>
           {cls?.sections.length > 0 && <Select value={sec} onValueChange={setSec}><SelectTrigger className="w-32 h-8" data-testid={`mapping-section-${r.enrollment_id}`}><SelectValue placeholder="Section" /></SelectTrigger>
             <SelectContent>{cls.sections.map((s) => <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>)}</SelectContent></Select>}
-          <Button size="sm" disabled={!cid || (cls?.sections.length > 0 && !sec)} onClick={save} data-testid={`btn-map-${r.enrollment_id}`}>Save mapping</Button>
+          <Button size="sm" disabled={busy || !cid || (cls?.sections.length > 0 && !sec)} onClick={save} data-testid={`btn-map-${r.enrollment_id}`}>{busy ? "Saving…" : "Save mapping"}</Button>
         </div>
       ) : <div>Fix this in the student's record: end the wrong enrollment first.</div>}
     </div>

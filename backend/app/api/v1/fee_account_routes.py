@@ -41,6 +41,10 @@ async def student_account(sid: str, academic_year_id: str, user: dict = Depends(
     for e in ledger:
         bal += e["debit"] - e["credit"]; e["balance"] = bal
     enr = (await F.year_enrollments(db, tid, academic_year_id, [sid], active_only=False)).get(sid)
+    if enr and enr.get("class_id"):
+        c = await db.academic_classes.find_one({"_id": F.oid(enr["class_id"]), "tenant_id": tid}, {"name": 1})
+        sec = await db.academic_sections.find_one({"_id": F.oid(enr["section_id"]), "tenant_id": tid}, {"name": 1}) if enr.get("section_id") else None
+        enr["class_label"] = " ".join(x for x in [(c or {}).get("name"), (sec or {}).get("name")] if x)
     app = await db.admission_applications.find_one({"tenant_id": tid, "_id": F.oid(s["application_id"])}) if s.get("application_id") else None
     st = await F.get_settings(db, tid)
     advance = sum(p["unallocated"] for p in payments if p["status"] == "recorded")

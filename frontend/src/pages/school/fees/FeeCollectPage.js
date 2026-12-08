@@ -97,7 +97,7 @@ function StudentAccount({ ctx, sid }) {
       <ActionDialog action={action} onClose={() => setAction(null)} />
       <div className="flex flex-wrap items-center gap-3">
         <h2 className="font-heading text-2xl font-black" data-testid="account-student-name">{acct.student.name}</h2>
-        <span className="font-mono text-xs">{acct.student.admission_number} · {acct.enrollment?.class_name || "not enrolled"} {acct.enrollment?.section || ""}</span>
+        <span className="font-mono text-xs" data-testid="account-student-class">{acct.student.admission_number} · {acct.enrollment?.class_label || `${acct.enrollment?.class_name || "not enrolled"} ${acct.enrollment?.section || ""}`}</span>
         <Button size="sm" variant="outline" onClick={concession} data-testid="btn-request-concession">Add concession</Button>
         <Button size="sm" variant="outline" onClick={() => downloadFile(`${F}/students/${sid}/bill.pdf`, { academic_year_id: ctx.yearId }, "fee-bill.pdf")} data-testid="btn-fee-bill">Fee bill (PDF)</Button>
         <Button size="sm" variant="ghost" onClick={() => downloadFile(`${F}/students/${sid}/bill.pdf`, { academic_year_id: ctx.yearId, open_only: true, up_to_date: todayLocal() }, "fee-bill-dues.pdf")} data-testid="btn-fee-bill-dues">Bill: unpaid due today</Button>

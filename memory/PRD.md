@@ -333,6 +333,16 @@ User choices: currency per school (locked after first demand); approval only abo
 - Admission fee_status remains an admission bridge only (shown as a note on the account, never a payment).
 - Tests: `tests/test_fees.py` 17 passed (isolated DB). Testing agent iterations 23 (all flows, 1 cancel bug) and 24 (all fixes pass); remaining low items from 24 fixed afterwards (transport end dialog, no-access state, failed pill, hide Reverse on refunded, currency in errors, category required).
 
+## Implemented (2026-12-08) — Prompt 8 follow-up: financial integrity + fee bill
+- Preview Mongo is standalone (no transactions), so one code path is used everywhere: `services/fee_posting.py`. Each balance change is a keyed op pushed onto the demand/payment in the same atomic update, with its ledger entry as an outbox. Ledger rows are upserted by unique `(tenant_id, event_key)`. Payments use states posting→recorded (or failing→failed). Allocate/reverse/refund take a durable `pending_op` lock with the stored plan. A receipt number is assigned only by the request holding the finalizer claim, and receipt numbers are unique per school.
+- Retry is safe: the same idempotency key finishes an interrupted payment, adjustment, refund request or family batch, and re-running generation or late fees repairs missing ledger entries. `POST /school/fees/recovery/run` and `GET /recovery/status` (fees.setup) finish or roll back anything stuck for 120s or more. If a recovered allocation is blocked, the money is kept as advance (`kept_as_advance`).
+- Family collections are stored in `fee_payment_batches`, with per-child status and the batch marked processing, completed, partial or failed. Endpoints: `GET /payment-batches`, `POST /payment-batches/{id}/retry {as_advance}`.
+- Legacy enrollments: `year_enrollments` links by name only when exactly one class/section matches. Otherwise it sets `match_issues` (ambiguous year, class unmatched/ambiguous/not in year, section unmatched/ambiguous/missing/not in class, multiple enrollments). Generation skips these with `enrollment_needs_mapping`. `GET/POST /enrollment-mapping` maps them: the enrollment ID is kept, the change is audited, and the student is auto-added to structures already assigned to that class. Issued demands are never changed.
+- Demands are internal lines. A new family-facing fee bill is at `GET /students/{sid}/bill.pdf` (optional `up_to_date`, `open_only`). Receipts stay separate.
+- UI: Fee setup → Data health tab (recovery and mapping); Collect → Fee bill buttons; family "needing attention" panel with Retry; busy/disabled submit buttons; idempotency keys on refunds and adjustments.
+- Tests: `tests/test_fees_integrity.py` 17 passed and `tests/test_fees.py` 17 passed, run as separate commands. Testing agent iterations 25 and 26: frontend 100% after fixes.
+- Env note: the local mongod has a 1024 open-files soft limit and can abort when many test DBs pile up. Drop leftover `schoolos_test_*` DBs.
+
 ## Backlog
 - P1: Prompt 9 online payments (gateway orders, webhooks, reconciliation, duplicate webhooks).
 - P1: Platform audit-log `action` filter plus showing the `reason` (from earlier).

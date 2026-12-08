@@ -1,0 +1,32 @@
+{
+  "summary": "Frontend retest of the iteration_25 fixes on throwaway school test-fint-718142 (year 2026-27, Class 1/A, family TEST_Verma with 2 students, TEST_Lost enrolled as 'Class 77', monthly Tuition INR 1000, structure 'TEST_Class1 Fees' assigned to Class 1 before mapping). All 3 fixes pass and the regression checks pass. FIX 1: with 1.5s network latency, double-clicking btn-record-payment and btn-family-collect showed 'Saving…' + disabled, sent ONE POST each, showed ONE toast each ('Receipt RCPT-2026-000001 recorded', '2 receipt(s): RCPT-2026-000002, RCPT-2026-000003'). An extra API check (5 concurrent posts with the same idempotency key) returned the same RCPT-000004 for all and the next payment got 000005, so no numbers were skipped (DB receipts 000001-000005 contiguous). FIX 2: before mapping, Generate gave '6 new' plus generate-needs-mapping; mapping toast 'TEST_Lost TEST mapped and added to TEST_Class1 Fees. Generate demands to bill them.'; mapping-empty shown; Preview then Issue gave '3 new · 6 already issued' (Apr/May/Jun for TEST_Lost); rerun gave 0 new / 9 existing. FIX 3: at 390px the Fee setup tab bar wraps onto 2 rows; scrollWidth stays 390 on all 5 tabs. Regression: btn-run-recovery toast 'Nothing needed recovery', recovery-healthy shown; btn-fee-bill and btn-fee-bill-dues download BILL-STU-2026-000003-20261208.pdf; refund dialog double-click made 1 refund request and the adjust dialog double-click made 1 adjustment (checked in DB); family-batches not shown after a fully successful collect.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Collect > student header / StudentPicker after mapping", "issue": "After TEST_Lost was mapped to Class 1/A (and billed as Class 1), the student header and search result still say 'Class 77 A', because they show the enrollment's original class_name. Staff may think the mapping did not work. Show the mapped class name, or update class_name/section when mapping.", "selector": "[data-testid=account-student-name] sibling, [data-testid^=fees-student-option-]", "priority": "LOW"},
+      {"component": "MapRow btn-map-<id>", "issue": "The Save mapping button has no busy/disabled state while saving, unlike the other fee submit buttons. The call is idempotent, so the risk is low (a double-click could show 2 toasts).", "selector": "[data-testid^=btn-map-]", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Data health mapping class select", "issues": ["Options show the last 4 characters of the class id, e.g. 'Class 1 (9ed1)'. Staff will not understand this. Show the class code, or show the suffix only when two classes have the same name."]},
+      {"screen": "Billing / Collect date fields", "issues": ["generate-up-to, pay-date and dialog date fields use the browser's native date picker, not the shadcn calendar (existing, not a regression)."]},
+      {"screen": "Collect student search", "issues": ["The search result dropdown stays open after a student is picked."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/fee_integrity_ui_setup.py"],
+  "action_items": [
+    "Optional: after mapping, show the mapped class/section in the Collect header and student picker, not the legacy 'Class 77'",
+    "Optional: add a busy state to btn-map-<id>",
+    "Optional: replace the id suffix in the mapping class options with the class code"
+  ],
+  "critical_code_review_comments": [
+    "ActionDialog.submit (feeShared.js) has no 'if (busy) return' guard; it depends only on disabled={busy}. That worked in testing (a double-click made 1 request), but adding the guard would match PaymentForm and FamilyAccount.",
+    "MapRow.save does not set busy, so the button stays enabled during the request."
+  ],
+  "updated_files": ["/app/backend/tests/fee_integrity_ui_setup.py"],
+  "success_rate": {"backend": "not requested (one concurrency check by API passed)", "frontend": "100% (all requested fixes and regressions passed)"},
+  "seed_data_creation": "Created throwaway tenant test-fint-718142 (id 6b17be4072f6c33b1f179ec8) with fee_integrity_ui_setup.py. Deleted it at the end with all records by tenant_id (98 docs + tenant + 2 counters). umv-hajipur was not touched.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Setup: export REACT_APP_BACKEND_URL then python3 /app/backend/tests/fee_integrity_ui_setup.py (writes /tmp/fint.json; assigns the structure to Class 1 before the Class 77 student is mapped). Cleanup: run the same script with the 'cleanup' arg, then also delete counters whose _id starts with the tenant id. The mapping class option label is 'Class 1 (<last4 id>)', so use a regex for the option name. To check busy states, use CDP Network.emulateNetworkConditions latency 1500 before the dblclick."
+}

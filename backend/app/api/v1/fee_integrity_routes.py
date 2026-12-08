@@ -113,7 +113,7 @@ async def _year_classes(db, tid, yid) -> list[dict]:
     secs: dict[str, list] = {}
     for s in await db.academic_sections.find({"tenant_id": tid, "academic_year_id": yid}).sort("name", 1).to_list(5000):
         secs.setdefault(s["class_id"], []).append({"id": str(s["_id"]), "name": s["name"]})
-    return [{"id": str(c["_id"]), "name": c["name"], "sections": secs.get(str(c["_id"]), [])}
+    return [{"id": str(c["_id"]), "name": c["name"], "code": c.get("code"), "sections": secs.get(str(c["_id"]), [])}
             for c in await db.academic_classes.find({"tenant_id": tid, "academic_year_id": yid}).sort("name", 1).to_list(2000)]
 
 
