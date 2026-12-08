@@ -248,7 +248,7 @@ def test_14_interrupted_refund_reversal_and_allocation():
     p = _as("acc").get(f"{API}/payments/{adv['id']}").json()
     assert p["refunded_total"] == 20000 and p["unallocated"] == 70000 and not p.get("pending_op")
     assert _db().fee_refunds.find_one({"_id": ObjectId(rf["id"])})["status"] == "approved"
-    rf2 = _as("acc").post(f"{API}/refunds", json={"payment_id": adv["id"], "amount": 10000, "method": "cash", "reason": "Second excess", "refund_date": TODAY}).json()
+    rf2 = _as("acc").post(f"{API}/refunds", json={"payment_id": adv["id"], "amount": 10000, "method": "cash", "reason": "Second excess", "refund_date": TODAY, "idempotency_key": "int-ref-0002"}).json()
     _crash("refund.before_finalize", lambda: _as("prin").post(f"{API}/refunds/{rf2['id']}/approve", json={}))
     assert _recover()["fixed"]["interrupted_refunds"] == 1
     assert _db().fee_refunds.find_one({"_id": ObjectId(rf2["id"])})["status"] == "approved"
@@ -469,3 +469,129 @@ def test_70_new_endpoints_are_tenant_isolated():
     assert b.get(f"{API}/payment-batches", params={"academic_year_id": S["y"]}).json() == []
     rep = b.post(f"{API}/recovery/run", json={"older_than_seconds": 0}).json()
     assert rep["healthy"] and rep["fixed"] == {}
+
+
+# ======================= idempotency of adjustments and refunds =======================
+def _open_demand(sid, need):
+    return next(d for d in sorted(_demands(sid).values(), key=lambda d: -d["outstanding"]) if d["outstanding"] >= need)
+
+
+def _audits(rid):
+    return _db().audit_logs.count_documents({"resource_id": rid})
+
+
+def test_80_missing_or_bad_keys_are_rejected():
+    d = _open_demand(S["s1"], 1000)
+    pay = _pay(S["s3"], 1000, "idem-pay-0080").json()
+    n_adj, n_ref = _db().fee_adjustments.count_documents({}), _db().fee_refunds.count_documents({})
+    adj = {"demand_id": d["id"], "kind": "decrease", "amount": 100, "reason": "No key given"}
+    ref = {"payment_id": pay["id"], "amount": 100, "method": "cash", "reason": "No key given", "refund_date": TODAY}
+    for url, body in ((f"{API}/adjustments", adj), (f"{API}/refunds", ref)):
+        for bad in ({}, {"idempotency_key": None}, {"idempotency_key": "short"}):
+            r = _as("acc").post(url, json={**body, **bad})
+            assert r.status_code == 422 and "idempotency_key" in r.json()["error"]["message"], r.text
+    assert _db().fee_adjustments.count_documents({}) == n_adj and _db().fee_refunds.count_documents({}) == n_ref
+
+
+def test_81_retry_returns_original_and_posts_once():
+    d = _open_demand(S["s1"], 3000)
+    body = {"demand_id": d["id"], "kind": "decrease", "amount": 1500, "reason": "Retry safe decrease", "idempotency_key": "idem-adj-0081"}
+    first = _as("acc").post(f"{API}/adjustments", json=body)
+    assert first.status_code == 201 and first.json()["status"] == "applied" and not first.json().get("duplicate")
+    for _ in range(3):
+        again = _as("acc").post(f"{API}/adjustments", json=body).json()
+        assert again["id"] == first.json()["id"] and again["duplicate"] and again["status"] == "applied"
+    assert _demands(S["s1"])[d["period_key"]]["outstanding"] == d["outstanding"] - 1500
+    assert _db().fee_adjustments.count_documents({"idempotency_key": "idem-adj-0081"}) == 1
+    assert _db().fee_ledger.count_documents({"ref_id": first.json()["id"]}) == 1 and _audits(first.json()["id"]) == 1
+    d2 = _open_demand(S["s1"], 60000)
+    big = {"demand_id": d2["id"], "kind": "waiver", "amount": 60000, "reason": "Above-limit waiver", "idempotency_key": "idem-adj-0082"}
+    p1 = _as("acc").post(f"{API}/adjustments", json=big).json()
+    assert p1["status"] == "pending"
+    assert _as("acc").post(f"{API}/adjustments", json=big).json()["id"] == p1["id"]
+    pend = [a for a in _as("acc").get(f"{API}/adjustments", params={"academic_year_id": S["y"], "status": "pending"}).json() if a["idempotency_key"] == "idem-adj-0082"]
+    assert len(pend) == 1, "a retried approval request appears once in the approval queue"
+    assert _as("prin").post(f"{API}/adjustments/{p1['id']}/approve", json={}).json()["status"] == "applied"
+    after = _as("acc").post(f"{API}/adjustments", json=big).json()
+    assert after["id"] == p1["id"] and after["status"] == "applied" and after["duplicate"]
+    assert _demands(S["s1"])[d2["period_key"]]["outstanding"] == d2["outstanding"] - 60000
+    assert _db().fee_ledger.count_documents({"ref_id": p1["id"]}) == 1
+    assert _db().audit_logs.count_documents({"resource_id": p1["id"], "action": "fees.waiver.request"}) == 1
+    pay = _pay(S["s3"], 5000, "idem-pay-0081").json()
+    rb = {"payment_id": pay["id"], "amount": 2000, "method": "cash", "reason": "Retry safe refund", "refund_date": TODAY, "idempotency_key": "idem-ref-0081"}
+    r1 = _as("acc").post(f"{API}/refunds", json=rb)
+    assert r1.status_code == 201 and r1.json()["status"] == "requested"
+    r2 = _as("acc").post(f"{API}/refunds", json=rb).json()
+    assert r2["id"] == r1.json()["id"] and r2["duplicate"] and r2["status"] == "requested"
+    assert _db().fee_refunds.count_documents({"payment_id": pay["id"]}) == 1 and _audits(r1.json()["id"]) == 1
+    _assert_ledger_consistent(S["s1"])
+
+
+def test_82_concurrent_same_key_creates_one_record_and_one_effect():
+    d = _open_demand(S["s1"], 2000)
+    body = {"demand_id": d["id"], "kind": "decrease", "amount": 700, "reason": "Parallel decrease", "idempotency_key": "idem-adj-conc"}
+    rs = _concurrent("acc", [("POST", f"{API}/adjustments", body)] * 6)
+    assert all(r.status_code == 201 for r in rs), [r.text[:120] for r in rs]
+    ids = {r.json()["id"] for r in rs}
+    assert len(ids) == 1 and all(r.json()["id"] and r.json()["demand_id"] == d["id"] for r in rs)
+    aid = ids.pop()
+    assert sum(not r.json().get("duplicate") for r in rs) == 1
+    assert _db().fee_adjustments.count_documents({"idempotency_key": "idem-adj-conc"}) == 1
+    assert _demands(S["s1"])[d["period_key"]]["outstanding"] == d["outstanding"] - 700
+    assert _db().fee_ledger.count_documents({"ref_id": aid}) == 1 and _audits(aid) == 1
+    pay = _pay(S["s3"], 3000, "idem-pay-conc").json()
+    rb = {"payment_id": pay["id"], "amount": 3000, "method": "cash", "reason": "Parallel refund", "refund_date": TODAY, "idempotency_key": "idem-ref-conc"}
+    rs = _concurrent("acc", [("POST", f"{API}/refunds", rb)] * 6)
+    assert all(r.status_code == 201 for r in rs) and len({r.json()["id"] for r in rs}) == 1
+    rid = rs[0].json()["id"]
+    assert _db().fee_refunds.count_documents({"payment_id": pay["id"]}) == 1 and _audits(rid) == 1
+    ap = _concurrent("acc2", [("POST", f"{API}/refunds/{rid}/approve", {})] * 3)
+    assert sum(r.status_code == 200 for r in ap) == 1
+    p = _as("acc").get(f"{API}/payments/{pay['id']}").json()
+    assert p["refunded_total"] == 3000 and _db().fee_ledger.count_documents({"entry_type": "refund", "payment_id": pay["id"]}) == 1
+    _assert_ledger_consistent(S["s1"]); _assert_ledger_consistent(S["s3"])
+
+
+def test_83_same_key_with_different_details_conflicts():
+    d = _open_demand(S["s1"], 1000)
+    body = {"demand_id": d["id"], "kind": "decrease", "amount": 300, "reason": "Original details", "idempotency_key": "idem-adj-0083"}
+    orig = _as("acc").post(f"{API}/adjustments", json=body).json()
+    other = _open_demand(S["s3"], 1)
+    for change in ({"amount": 301}, {"reason": "Different reason"}, {"kind": "waiver"}, {"demand_id": other["id"]}):
+        r = _as("acc").post(f"{API}/adjustments", json={**body, **change})
+        assert r.status_code == 409 and _code(r) == "idempotency_key_reused", (change, r.text)
+    assert _db().fee_adjustments.count_documents({"idempotency_key": "idem-adj-0083"}) == 1
+    assert _demands(S["s1"])[d["period_key"]]["outstanding"] == d["outstanding"] - 300 and _db().fee_ledger.count_documents({"ref_id": orig["id"]}) == 1
+    pay = _pay(S["s3"], 2000, "idem-pay-0083").json()
+    rb = {"payment_id": pay["id"], "amount": 500, "method": "cash", "reason": "Original refund", "refund_date": TODAY, "idempotency_key": "idem-ref-0083"}
+    _as("acc").post(f"{API}/refunds", json=rb)
+    for change in ({"amount": 600}, {"method": "upi"}, {"reference_no": "X1"}, {"refund_date": "2026-01-01"}, {"payment_id": _pay(S["s3"], 100, "idem-pay-0083b").json()["id"]}):
+        r = _as("acc").post(f"{API}/refunds", json={**rb, **change})
+        assert r.status_code == 409 and _code(r) == "idempotency_key_reused", (change, r.text)
+    assert _db().fee_refunds.count_documents({"idempotency_key": "idem-ref-0083"}) == 1
+    assert _as("acc").post(f"{API}/refunds", json={**rb, "reference_no": ""}).json()["duplicate"], "blank and missing reference are the same request"
+
+
+def test_84_refund_limits_hold_after_retries():
+    pay = _pay(S["s3"], 10000, "idem-pay-0084").json()
+    rb = {"payment_id": pay["id"], "amount": 8000, "method": "cash", "reason": "Limit check", "refund_date": TODAY, "idempotency_key": "idem-ref-0084"}
+    rid = _as("acc").post(f"{API}/refunds", json=rb).json()["id"]
+    for _ in range(3):
+        assert _as("acc").post(f"{API}/refunds", json=rb).json()["id"] == rid
+    over = _as("acc").post(f"{API}/refunds", json={**rb, "amount": 2001, "idempotency_key": "idem-ref-0084b"})
+    assert over.status_code == 422 and _code(over) == "exceeds_refundable", "the pending request is counted once"
+    assert _as("acc").post(f"{API}/refunds/{rid}/approve", json={}).status_code == 403, "requester cannot approve"
+    assert _as("acc2").post(f"{API}/refunds/{rid}/approve", json={}).json()["status"] == "approved"
+    again = _as("acc").post(f"{API}/refunds", json=rb).json()
+    assert again["id"] == rid and again["status"] == "approved" and again["duplicate"]
+    p = _as("acc").get(f"{API}/payments/{pay['id']}").json()
+    assert p["refunded_total"] == 8000 and _db().fee_refunds.count_documents({"payment_id": pay["id"]}) == 1
+    assert _db().fee_ledger.count_documents({"entry_type": "refund", "payment_id": pay["id"]}) == 1
+    ok = _as("acc").post(f"{API}/refunds", json={**rb, "amount": 2000, "idempotency_key": "idem-ref-0084c"})
+    assert ok.status_code == 201
+    assert _as("acc").post(f"{API}/refunds", json={**rb, "amount": 1, "idempotency_key": "idem-ref-0084d"}).status_code == 422
+    idx = {tuple(i["key"].keys()): i for i in _db().fee_refunds.list_indexes()}
+    assert idx[("tenant_id", "idempotency_key")]["unique"]
+    idx = {tuple(i["key"].keys()): i for i in _db().fee_adjustments.list_indexes()}
+    assert idx[("tenant_id", "idempotency_key")]["unique"]
+    _assert_ledger_consistent(S["s3"])

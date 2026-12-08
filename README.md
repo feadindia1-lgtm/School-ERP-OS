@@ -125,6 +125,13 @@ step can never be applied or written twice.
   never recorded twice.
 - Concurrent requests cannot over-allocate a demand, over-refund a payment or issue duplicate receipt numbers
   (receipt numbers and ledger event keys are unique per school).
+- **Adjustments and refund requests require an `idempotency_key`** (8–80 characters; missing → `422` with a
+  clear message). The key is unique per school and per operation type (adjustments and refunds are separate).
+  Sending the same key again returns the *original* record with its current status (`duplicate: true`) and never
+  creates another record, approval-queue item, ledger entry or audit event; simultaneous requests with one key
+  produce one record. Reusing a key with different details (amount, reason, kind, demand / payment, method,
+  date, reference) returns `409 idempotency_key_reused` and saves nothing. The screens create one key each time a
+  dialog is opened and reuse it for every retry in that dialog; open a new dialog to submit something different.
 
 ### Older enrollments without a class link
 

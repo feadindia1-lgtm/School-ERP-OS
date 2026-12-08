@@ -57,9 +57,13 @@ def register_exception_handlers(app: FastAPI) -> None:
             {"loc": list(e.get("loc", [])), "msg": e.get("msg"), "type": e.get("type")}
             for e in exc.errors()
         ]
+        message = "Invalid request payload"
+        if any(d["loc"][-1:] == ["idempotency_key"] for d in details):
+            message = ("idempotency_key is required (8-80 characters). Send a new key for each new submission "
+                       "and reuse the same key when retrying it.")
         return JSONResponse(
             status_code=422,
-            content=_envelope("validation_error", "Invalid request payload", details),
+            content=_envelope("validation_error", message, details),
         )
 
     @app.exception_handler(Exception)

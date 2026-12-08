@@ -299,19 +299,19 @@ def test_32_family_view_and_collection():
 def test_40_adjustments_and_waivers():
     c = _as("acc")
     d = _demands("acc", S["s3"])["TUI:2026-04"]
-    inc = c.post(f"{API}/adjustments", json={"demand_id": d["id"], "kind": "increase", "amount": 2500, "reason": "Lab breakage"}).json()
+    inc = c.post(f"{API}/adjustments", json={"demand_id": d["id"], "kind": "increase", "amount": 2500, "reason": "Lab breakage", "idempotency_key": "adj-t40-inc"}).json()
     assert inc["status"] == "applied" and _demands("acc", S["s3"])["TUI:2026-04"]["outstanding"] == d["outstanding"] + 2500
     ann = _demands("acc", S["s2"])["ANN:ANNUAL"]
-    w = c.post(f"{API}/adjustments", json={"demand_id": ann["id"], "kind": "waiver", "amount": 60000, "reason": "Management waiver"}).json()
+    w = c.post(f"{API}/adjustments", json={"demand_id": ann["id"], "kind": "waiver", "amount": 60000, "reason": "Management waiver", "idempotency_key": "adj-t40-waiv"}).json()
     assert w["status"] == "pending" and _demands("acc", S["s2"])["ANN:ANNUAL"]["outstanding"] == ann["outstanding"]
     assert _as("acc2").post(f"{API}/adjustments/{w['id']}/approve", json={}).status_code == 403
     ok = _as("prin").post(f"{API}/adjustments/{w['id']}/approve", json={"note": "approved"}).json()
     assert ok["status"] == "applied" and _demands("acc", S["s2"])["ANN:ANNUAL"]["outstanding"] == ann["outstanding"] - 60000
-    small = c.post(f"{API}/adjustments", json={"demand_id": ann["id"], "kind": "decrease", "amount": 1000, "reason": "Rounding off"}).json()
+    small = c.post(f"{API}/adjustments", json={"demand_id": ann["id"], "kind": "decrease", "amount": 1000, "reason": "Rounding off", "idempotency_key": "adj-t40-small"}).json()
     assert small["status"] == "applied"
-    big = c.post(f"{API}/adjustments", json={"demand_id": ann["id"], "kind": "decrease", "amount": 10**9, "reason": "too much"})
+    big = c.post(f"{API}/adjustments", json={"demand_id": ann["id"], "kind": "decrease", "amount": 10**9, "reason": "too much", "idempotency_key": "adj-t40-big"})
     assert big.status_code == 422 and _code(big) == "exceeds_outstanding"
-    assert _as("tch").post(f"{API}/adjustments", json={"demand_id": ann["id"], "kind": "increase", "amount": 1, "reason": "teacher try"}).status_code == 403
+    assert _as("tch").post(f"{API}/adjustments", json={"demand_id": ann["id"], "kind": "increase", "amount": 1, "reason": "teacher try", "idempotency_key": "adj-t40-tch"}).status_code == 403
 
 
 def test_41_payment_reversal():
@@ -333,7 +333,7 @@ def test_42_refunds_two_person():
     pay = c.post(f"{API}/payments", json={"student_id": S["s3"], "academic_year_id": S["y"], "amount": 100000, "method": "cash",
                                           "payment_date": TODAY, "idempotency_key": "pay-s3-adv"}).json()
     rf = c.post(f"{API}/refunds", json={"payment_id": pay["id"], "amount": 30000, "method": "bank_transfer", "reason": "Excess paid",
-                                        "refund_date": TODAY, "reference_no": "RF1"}).json()
+                                        "refund_date": TODAY, "reference_no": "RF1", "idempotency_key": "ref-t42-rf1"}).json()
     assert rf["status"] == "requested"
     same = c.post(f"{API}/refunds/{rf['id']}/approve", json={})
     assert same.status_code == 403 and _code(same) == "same_person"
@@ -343,9 +343,9 @@ def test_42_refunds_two_person():
     p2 = c.get(f"{API}/payments/{pay['id']}").json()
     assert p2["unallocated"] == 70000 and p2["refunded_total"] == 30000
     assert c.post(f"{API}/refunds", json={"payment_id": pay["id"], "amount": 80000, "method": "cash", "reason": "too much",
-                                          "refund_date": TODAY}).status_code == 422
+                                          "refund_date": TODAY, "idempotency_key": "ref-t42-big"}).status_code == 422
     apr_before = _demands("acc", S["s1"])["TUI:2026-04"]["outstanding"]
-    r2 = c.post(f"{API}/refunds", json={"payment_id": S["pay1"]["id"], "amount": 10000, "method": "cash", "reason": "Fee revised", "refund_date": TODAY}).json()
+    r2 = c.post(f"{API}/refunds", json={"payment_id": S["pay1"]["id"], "amount": 10000, "method": "cash", "reason": "Fee revised", "refund_date": TODAY, "idempotency_key": "ref-t42-r2"}).json()
     ok2 = _as("prin").post(f"{API}/refunds/{r2['id']}/approve", json={}).json()
     assert ok2["released_allocations"][0]["amount"] == 10000
     assert _demands("acc", S["s1"])["TUI:2026-04"]["outstanding"] == apr_before + 10000

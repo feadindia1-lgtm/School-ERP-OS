@@ -218,7 +218,20 @@ class AdjustmentIn(BaseModel):
     kind: str = Field(pattern="^(increase|decrease|waiver)$")
     amount: int = Field(gt=0)
     reason: str = Field(min_length=5, max_length=500)
-    idempotency_key: str | None = Field(None, min_length=8, max_length=80)
+    idempotency_key: str = Field(min_length=8, max_length=80)
+
+
+ADJ_FIELDS = ("demand_id", "kind", "amount", "reason")
+REFUND_FIELDS = ("payment_id", "amount", "method", "reason", "refund_date", "reference_no")
+
+
+async def _original(coll, tid: str, key: str, want: dict, label: str) -> dict | None:
+    """The record already created with this tenant's key, or None. A key reused for different details is a conflict."""
+    doc = await coll.find_one({"tenant_id": tid, "idempotency_key": key})
+    if doc and any((doc.get(k) or None) != (v or None) for k, v in want.items()):
+        F.err(409, "idempotency_key_reused", f"This request key was already used for a different {label}. "
+                                             "Nothing new was saved; start a new request to submit different details.")
+    return doc
 
 
 class DecisionIn(BaseModel):
@@ -249,15 +262,19 @@ async def _apply_adjustment(db, tid, user, adj: dict) -> None:
         F.err(409, "demand_changed", "The demand's outstanding amount is now lower than this adjustment. Nothing was changed.")
 
 
+async def _adjustment_retry(db, tid, user, dup: dict) -> dict:
+    if dup["status"] == "approved":
+        await apply_adjustment(db, tid, user, dup)
+    return {**F.out(await db.fee_adjustments.find_one({"_id": dup["_id"]})), "duplicate": True}
+
+
 @router.post("/adjustments", status_code=201)
 async def create_adjustment(payload: AdjustmentIn, request: Request, user: dict = Depends(require_permission(P_FEES_ADJUST))):
     db, tid = get_db(), user["tenant_id"]
-    if payload.idempotency_key:
-        dup = await db.fee_adjustments.find_one({"tenant_id": tid, "idempotency_key": payload.idempotency_key})
-        if dup:
-            if dup["status"] == "approved":
-                await apply_adjustment(db, tid, user, dup)
-            return {**F.out(await db.fee_adjustments.find_one({"_id": dup["_id"]})), "duplicate": True}
+    want = {k: getattr(payload, k) for k in ADJ_FIELDS}
+    dup = await _original(db.fee_adjustments, tid, payload.idempotency_key, want, "adjustment")
+    if dup:
+        return await _adjustment_retry(db, tid, user, dup)
     d = await db.fee_demands.find_one({"_id": F.oid(payload.demand_id), "tenant_id": tid})
     if not d:
         F.err(404, "not_found", "Demand not found")
@@ -265,7 +282,7 @@ async def create_adjustment(payload: AdjustmentIn, request: Request, user: dict 
         F.err(422, "exceeds_outstanding", "A decrease or waiver cannot exceed the outstanding amount. Refund paid money instead.")
     st = await F.get_settings(db, tid)
     pending = payload.kind != "increase" and F.needs_approval(st, payload.amount)
-    adj = {**payload.model_dump(exclude_none=True), "tenant_id": tid, "student_id": d["student_id"], "academic_year_id": d["academic_year_id"],
+    adj = {**payload.model_dump(), "tenant_id": tid, "student_id": d["student_id"], "academic_year_id": d["academic_year_id"],
            "enrollment_id": d["enrollment_id"], "fee_head_name": d["fee_head_name"], "period_label": d["period_label"],
            "status": "pending" if pending else "approved", "requested_by": user["id"], "requested_by_name": user.get("full_name"),
            "approved_by": None if pending else user["id"], "approval_basis": "needs_approval" if pending else
@@ -273,7 +290,7 @@ async def create_adjustment(payload: AdjustmentIn, request: Request, user: dict 
     try:
         adj["_id"] = (await db.fee_adjustments.insert_one(adj)).inserted_id
     except DuplicateKeyError:
-        F.err(409, "in_progress", "This adjustment is already being saved. Refresh in a moment.")
+        return await _adjustment_retry(db, tid, user, await _original(db.fee_adjustments, tid, payload.idempotency_key, want, "adjustment"))
     P.fault("adjustment.after_insert")
     if not pending:
         await _apply_adjustment(db, tid, user, adj)
@@ -323,16 +340,16 @@ class RefundIn(BaseModel):
     reason: str = Field(min_length=5, max_length=500)
     refund_date: str
     reference_no: str | None = Field(None, max_length=60)
-    idempotency_key: str | None = Field(None, min_length=8, max_length=80)
+    idempotency_key: str = Field(min_length=8, max_length=80)
 
 
 @router.post("/refunds", status_code=201)
 async def request_refund(payload: RefundIn, request: Request, user: dict = Depends(require_permission(P_FEES_REFUND))):
     db, tid = get_db(), user["tenant_id"]
-    if payload.idempotency_key:
-        dup = await db.fee_refunds.find_one({"tenant_id": tid, "idempotency_key": payload.idempotency_key})
-        if dup:
-            return {**F.out(dup), "duplicate": True}
+    want = {**{k: getattr(payload, k) for k in REFUND_FIELDS}, "refund_date": F.parse_date(payload.refund_date).isoformat()}
+    dup = await _original(db.fee_refunds, tid, payload.idempotency_key, want, "refund request")
+    if dup:
+        return {**F.out(dup), "duplicate": True}
     pay = await db.fee_payments.find_one({"_id": F.oid(payload.payment_id), "tenant_id": tid})
     if not pay:
         F.err(404, "not_found", "Payment not found")
@@ -345,14 +362,14 @@ async def request_refund(payload: RefundIn, request: Request, user: dict = Depen
     available = pay["amount"] - pay.get("refunded_total", 0) - pending
     if payload.amount > available:
         F.err(422, "exceeds_refundable", f"At most {F.money(available, pay['currency'])} can still be refunded from this payment")
-    doc = {**payload.model_dump(exclude_none=True), "refund_date": F.parse_date(payload.refund_date).isoformat(), "tenant_id": tid,
+    doc = {**payload.model_dump(), "refund_date": want["refund_date"], "tenant_id": tid,
            "student_id": pay["student_id"], "academic_year_id": pay["academic_year_id"], "enrollment_id": pay["enrollment_id"],
            "receipt_no": pay["receipt_no"], "currency": pay["currency"], "status": "requested", "requested_by": user["id"],
            "requested_by_name": user.get("full_name"), "created_at": F.now()}
     try:
         doc["_id"] = (await db.fee_refunds.insert_one(doc)).inserted_id
     except DuplicateKeyError:
-        return {**F.out(await db.fee_refunds.find_one({"tenant_id": tid, "idempotency_key": payload.idempotency_key})), "duplicate": True}
+        return {**F.out(await _original(db.fee_refunds, tid, payload.idempotency_key, want, "refund request")), "duplicate": True}
     await log_event(action="fees.refund.request", resource="fee_refund", resource_id=str(doc["_id"]), tenant_id=tid, actor=user, request=request,
                     new_value=payload.model_dump(), metadata={"receipt_no": pay["receipt_no"]})
     return F.out(doc)

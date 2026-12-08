@@ -343,6 +343,11 @@ User choices: currency per school (locked after first demand); approval only abo
 - Tests: `tests/test_fees_integrity.py` 17 passed and `tests/test_fees.py` 17 passed, run as separate commands. Testing agent iterations 25 and 26: frontend 100% after fixes.
 - Env note: the local mongod has a 1024 open-files soft limit and can abort when many test DBs pile up. Drop leftover `schoolos_test_*` DBs.
 
+## Implemented (2026-12-08) — Idempotency enforced for adjustments + refund requests
+- `AdjustmentIn` / `RefundIn.idempotency_key` are now required (8–80 chars). The 422 message names the key (`core/errors.py`). Uniqueness comes from the existing partial unique indexes `(tenant_id, idempotency_key)` on `fee_adjustments` and `fee_refunds`.
+- `_original()` in `fee_account_routes.py` returns the original record on a retry, including after a duplicate-key race. Retrying an approved-but-unapplied adjustment finishes it idempotently. A key reused with different details returns 409 `idempotency_key_reused`. Audit events are only written by the request that created the record.
+- Tests: `test_fees_integrity.py` 22 passed (new tests 80–84), and `test_fees.py` 17 passed after adding keys to its requests. UI unchanged (it already sent one key per dialog).
+
 ## Backlog
 - P1: Prompt 9 online payments (gateway orders, webhooks, reconciliation, duplicate webhooks).
 - P1: Platform audit-log `action` filter plus showing the `reason` (from earlier).
