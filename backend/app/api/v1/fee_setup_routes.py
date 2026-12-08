@@ -7,6 +7,7 @@ from app.core.deps import require_permission
 from app.core.permissions import (
     P_FEES_DISCOUNT_APPROVE, P_FEES_DISCOUNT_MANAGE, P_FEES_SETUP, P_FEES_VIEW,
 )
+from app.services import fee_posting as P
 from app.services import fees as F
 from app.services.audit_service import log_event
 
@@ -526,14 +527,12 @@ async def apply_concession_to_open_demands(db, tid: str, user: dict, c: dict) ->
         delta = min(new - d["discount"], d["outstanding"])
         if delta <= 0:
             continue
-        upd = await F.bump_demand(db, tid, d["_id"], net_delta=-delta, fields={"discount": delta}, require_outstanding=delta)
-        if not upd:
-            continue
-        await db.fee_demands.update_one({"_id": d["_id"]}, {"$set": {"discount_lines": lines}})
-        await F.post_ledger(db, tid, user, student_id=d["student_id"], academic_year_id=d["academic_year_id"], enrollment_id=d["enrollment_id"],
-                            family_id=d.get("family_id"), entry_type="concession", credit=delta, demand_id=str(d["_id"]),
-                            ref_id=c["id"], fee_head_id=d["fee_head_id"], description=f"{c['name']} applied to {d['fee_head_name']} {d['period_label']}")
-        changed += 1
+        led = P.ledger_entry(user, student_id=d["student_id"], academic_year_id=d["academic_year_id"], enrollment_id=d["enrollment_id"],
+                             family_id=d.get("family_id"), entry_type="concession", credit=delta, demand_id=str(d["_id"]),
+                             ref_id=c["id"], fee_head_id=d["fee_head_id"], description=f"{c['name']} applied to {d['fee_head_name']} {d['period_label']}")
+        st = await P.apply_op(db, tid, d["_id"], f"conc:{c['id']}:{d['_id']}:{d['discount'] + delta}", net_delta=-delta, fields={"discount": delta},
+                              require_outstanding=delta, match={"discount": d["discount"]}, ledger=led, set_fields={"discount_lines": lines})
+        changed += st == "applied"
     return changed
 
 

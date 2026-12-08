@@ -218,21 +218,6 @@ async def refresh_status(db, demand_id) -> dict:
     return d
 
 
-async def bump_demand(db, tid: str, demand_id, *, net_delta: int = 0, paid_delta: int = 0, fields: dict | None = None,
-                      require_outstanding: int | None = None, match: dict | None = None) -> dict | None:
-    """Atomically change a demand's totals. paid/net deltas move `outstanding`; returns None if the guard fails."""
-    q = {"_id": demand_id, "tenant_id": tid, **(match or {})}
-    if require_outstanding is not None:
-        q["outstanding"] = {"$gte": require_outstanding}
-    inc = {"outstanding": net_delta - paid_delta, "net": net_delta, "paid": paid_delta}
-    for k, v in (fields or {}).items():
-        inc[k] = inc.get(k, 0) + v
-    res = await db.fee_demands.update_one(q, {"$inc": {k: v for k, v in inc.items() if v}, "$set": {"updated_at": now()}})
-    if not res.matched_count:
-        return None
-    return await refresh_status(db, demand_id)
-
-
 async def school_today(db, tid: str) -> str:
     """Today's date in the school's timezone (tenant.timezone, default UTC)."""
     from zoneinfo import ZoneInfo
@@ -242,18 +227,6 @@ async def school_today(db, tid: str) -> str:
     except Exception:
         tz = ZoneInfo("UTC")
     return datetime.now(tz).date().isoformat()
-
-
-async def post_ledger(db, tid: str, user: dict | None, *, student_id: str, academic_year_id: str | None, enrollment_id: str | None,
-                      entry_type: str, debit: int = 0, credit: int = 0, description: str, family_id: str | None = None,
-                      demand_id: str | None = None, payment_id: str | None = None, ref_id: str | None = None,
-                      fee_head_id: str | None = None, entry_date: str | None = None) -> None:
-    await db.fee_ledger.insert_one({
-        "tenant_id": tid, "student_id": student_id, "academic_year_id": academic_year_id, "enrollment_id": enrollment_id,
-        "family_id": family_id, "entry_type": entry_type, "debit": int(debit), "credit": int(credit), "description": description,
-        "demand_id": demand_id, "payment_id": payment_id, "ref_id": ref_id, "fee_head_id": fee_head_id,
-        "entry_date": entry_date or now().date().isoformat(), "created_at": now(),
-        "created_by": (user or {}).get("id"), "created_by_name": (user or {}).get("full_name")})
 
 
 async def get_settings(db, tid: str) -> dict:
@@ -291,9 +264,29 @@ def head_applies(head: dict, enrollment: dict) -> bool:
     return True
 
 
+MATCH_ISSUES = {
+    "ambiguous_year": "More than one academic year has this enrollment's year name",
+    "class_unmatched": "No class in this academic year has the enrollment's class name",
+    "class_ambiguous": "More than one class in this academic year has the enrollment's class name",
+    "class_not_in_year": "The linked class does not belong to this academic year",
+    "section_unmatched": "The class has no section with the enrollment's section name",
+    "section_ambiguous": "The class has more than one section with the enrollment's section name",
+    "section_missing": "The class has sections but the enrollment names none",
+    "section_not_in_class": "The linked section does not belong to the enrollment's class",
+    "multiple_enrollments": "The student has more than one active enrollment in this academic year",
+}
+
+
+def _norm(s) -> str:
+    return " ".join(str(s or "").split()).lower()
+
+
 async def year_enrollments(db, tid: str, yid: str, student_ids: list[str] | None = None, active_only: bool = True) -> dict[str, dict]:
-    """Enrollments for an academic year keyed by student_id, matched by year id or (older records) year name,
-    with class_id / section_id resolved from names when the record predates the academic FKs."""
+    """Enrollments for an academic year keyed by student_id, matched by year id or (older records) year name.
+
+    Records that predate the academic FKs are linked to a class/section by name only when exactly one candidate exists.
+    Anything unmatched or ambiguous is returned with `match_issues` (and no class/section id) so callers never guess.
+    """
     year = await db.academic_years.find_one({"_id": oid(yid), "tenant_id": tid})
     if not year:
         err(404, "not_found", "Academic year not found")
@@ -302,15 +295,58 @@ async def year_enrollments(db, tid: str, yid: str, student_ids: list[str] | None
         q["enrollment_status"] = "active"
     if student_ids is not None:
         q["student_id"] = {"$in": list(student_ids)}
-    rows = await db.student_enrollments.find(q).to_list(50000)
-    classes = {c["name"].strip().lower(): str(c["_id"]) for c in await db.academic_classes.find({"tenant_id": tid, "academic_year_id": yid}).to_list(500)}
-    sections = {(s["class_id"], s["name"].strip().lower()): str(s["_id"])
-                for s in await db.academic_sections.find({"tenant_id": tid, "academic_year_id": yid}).to_list(2000)}
-    out = {}
+    rows = await db.student_enrollments.find(q).sort("_id", 1).to_list(50000)
+    same_name_years = await db.academic_years.count_documents({"tenant_id": tid, "name": year["name"]})
+    classes: dict[str, list[str]] = {}
+    class_ids = set()
+    for c in await db.academic_classes.find({"tenant_id": tid, "academic_year_id": yid}).to_list(2000):
+        classes.setdefault(_norm(c["name"]), []).append(str(c["_id"])); class_ids.add(str(c["_id"]))
+    sections: dict[tuple, list[str]] = {}
+    section_class: dict[str, str] = {}
+    for s in await db.academic_sections.find({"tenant_id": tid, "academic_year_id": yid}).to_list(5000):
+        sections.setdefault((s["class_id"], _norm(s["name"])), []).append(str(s["_id"])); section_class[str(s["_id"])] = s["class_id"]
+    has_sections = set(section_class.values())
+    by_student: dict[str, list[dict]] = {}
     for e in rows:
-        e["class_id"] = e.get("class_id") or classes.get((e.get("class_name") or "").strip().lower())
-        e["section_id"] = e.get("section_id") or sections.get((e.get("class_id"), (e.get("section") or "").strip().lower()))
-        out[e["student_id"]] = e
+        issues = []
+        if not e.get("academic_year_id") and same_name_years > 1:
+            issues.append("ambiguous_year")
+        cid = e.get("class_id")
+        if cid and cid not in class_ids:
+            issues.append("class_not_in_year"); cid = None
+        elif not cid:
+            cands = classes.get(_norm(e.get("class_name")), [])
+            if len(cands) == 1:
+                cid = cands[0]
+            else:
+                issues.append("class_ambiguous" if cands else "class_unmatched")
+        sec = e.get("section_id")
+        if cid and sec and section_class.get(sec) != cid:
+            issues.append("section_not_in_class"); sec = None
+        elif cid and not sec:
+            name = _norm(e.get("section"))
+            cands = sections.get((cid, name), []) if name else []
+            if len(cands) == 1:
+                sec = cands[0]
+            elif len(cands) > 1:
+                issues.append("section_ambiguous")
+            elif name:
+                issues.append("section_unmatched")
+            elif cid in has_sections:
+                issues.append("section_missing")
+        e["match_source"] = "linked" if e.get("class_id") and not issues else "name_match"
+        e["class_id"], e["section_id"] = (cid, sec) if not issues else (None, None)
+        e["match_issues"] = issues
+        by_student.setdefault(e["student_id"], []).append(e)
+    out = {}
+    for sid, es in by_student.items():
+        active = [e for e in es if e.get("enrollment_status") == "active"]
+        pick = (active or es)[-1]
+        if len(active) > 1:
+            pick["match_issues"] = pick["match_issues"] + ["multiple_enrollments"]
+            pick["class_id"] = pick["section_id"] = None
+            pick["duplicate_enrollment_ids"] = [str(e["_id"]) for e in active]
+        out[sid] = pick
     return out
 
 
@@ -337,9 +373,13 @@ async def expected_items(db, tid: str, yid: str, student_ids: list[str] | None =
     assigns = await db.fee_assignments.find(aq).to_list(50000)
     structs = {str(s["_id"]): s for s in await db.fee_structures.find(
         {"tenant_id": tid, "_id": {"$in": list({oid(a["structure_id"]) for a in assigns})}}).to_list(2000)}
+    for sid, enr in enrolls.items():
+        if enr["match_issues"]:
+            skipped.append({"student_id": sid, "enrollment_id": str(enr["_id"]), "reason": "enrollment_needs_mapping",
+                            "issues": enr["match_issues"], "message": "; ".join(MATCH_ISSUES[i] for i in enr["match_issues"])})
     for a in assigns:
         st, enr = structs.get(a["structure_id"]), enrolls[a["student_id"]]
-        if not st or st.get("status") != "active":
+        if not st or st.get("status") != "active" or enr["match_issues"]:
             continue
         for it in st.get("items", []):
             head = heads.get(it["fee_head_id"])
@@ -355,6 +395,8 @@ async def expected_items(db, tid: str, yid: str, student_ids: list[str] | None =
     subs = await db.fee_transport_subscriptions.find({"tenant_id": tid, "academic_year_id": yid, "status": "active",
                                                       "student_id": {"$in": list(enrolls)}}).to_list(50000)
     for s in subs:
+        if enrolls[s["student_id"]]["match_issues"]:
+            continue
         head = heads.get(s["fee_head_id"])
         if not head or not head.get("is_active", True):
             skipped.append({"student_id": s["student_id"], "fee_head_id": s["fee_head_id"], "reason": "fee_head_inactive"})

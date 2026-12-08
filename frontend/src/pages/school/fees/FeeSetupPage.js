@@ -8,6 +8,7 @@ import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ActionDialog, F, NoAccess, PageHead, Panel, Pill, StudentPicker, todayLocal, useFeeContext } from "./feeShared";
+import { DataHealthTab } from "./FeeDataHealth";
 
 const ROLES = ["school_owner", "principal", "school_admin"];
 
@@ -318,11 +319,13 @@ export default function FeeSetupPage() {
           <TabsTrigger value="heads" data-testid="tab-fee-heads">Fee heads</TabsTrigger>
           <TabsTrigger value="structures" data-testid="tab-fee-structures">Structures</TabsTrigger>
           <TabsTrigger value="transport" data-testid="tab-fee-transport">Transport</TabsTrigger>
+          <TabsTrigger value="health" data-testid="tab-fee-health">Data health</TabsTrigger>
         </TabsList>
         <TabsContent value="settings"><SettingsTab ctx={ctx} heads={heads} /></TabsContent>
         <TabsContent value="heads"><HeadsTab ctx={ctx} heads={heads} reload={loadHeads} /></TabsContent>
         <TabsContent value="structures"><StructuresTab ctx={ctx} heads={heads} /></TabsContent>
         <TabsContent value="transport"><TransportTab ctx={ctx} heads={heads} /></TabsContent>
+        <TabsContent value="health"><DataHealthTab ctx={ctx} /></TabsContent>
       </Tabs>
     </div>
   );

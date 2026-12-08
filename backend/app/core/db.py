@@ -73,6 +73,14 @@ async def ensure_indexes() -> None:
     await db.fee_adjustments.create_index([("tenant_id", 1), ("academic_year_id", 1), ("status", 1)])
     await db.fee_refunds.create_index([("tenant_id", 1), ("payment_id", 1), ("status", 1)])
     await db.fee_settings.create_index("tenant_id", unique=True)
+    _str = lambda f: {"partialFilterExpression": {f: {"$type": "string"}}}
+    await db.fee_ledger.create_index([("tenant_id", 1), ("event_key", 1)], unique=True, **_str("event_key"))
+    await db.fee_payments.create_index([("tenant_id", 1), ("receipt_no", 1)], unique=True, **_str("receipt_no"))
+    await db.fee_payments.create_index([("tenant_id", 1), ("status", 1), ("created_at", 1)])
+    await db.fee_adjustments.create_index([("tenant_id", 1), ("idempotency_key", 1)], unique=True, **_str("idempotency_key"))
+    await db.fee_refunds.create_index([("tenant_id", 1), ("idempotency_key", 1)], unique=True, **_str("idempotency_key"))
+    await db.fee_payment_batches.create_index([("tenant_id", 1), ("idempotency_key", 1)], unique=True)
+    await db.fee_payment_batches.create_index([("tenant_id", 1), ("academic_year_id", 1), ("status", 1)])
 
     await db.login_attempts.create_index("identifier")
     await db.login_attempts.create_index("last_attempt", expireAfterSeconds=86400)

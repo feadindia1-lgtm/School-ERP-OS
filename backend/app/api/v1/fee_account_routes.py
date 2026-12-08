@@ -2,16 +2,18 @@
 import csv
 import io
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
+from pymongo.errors import DuplicateKeyError
 
-from app.api.v1.fee_billing_routes import AllocIn, PaymentIn, record_payment
+from app.api.v1.fee_billing_routes import REF_REQUIRED, AllocIn, PaymentIn, _plan_allocations, record_payment
 from app.core.db import get_db
 from app.core.deps import require_permission
 from app.core.permissions import (
     P_FEES_ADJUST, P_FEES_COLLECT, P_FEES_DISCOUNT_APPROVE, P_FEES_REFUND, P_FEES_REFUND_APPROVE, P_FEES_REPORT_VIEW, P_FEES_VIEW,
 )
+from app.services import fee_posting as P
 from app.services import fees as F
 from app.services.audit_service import log_event
 
@@ -100,29 +102,110 @@ class FamilyPaymentIn(BaseModel):
     idempotency_key: str = Field(min_length=8, max_length=60)
 
 
+def _share_payment_in(batch: dict, sh: dict, as_advance: bool) -> PaymentIn:
+    return PaymentIn(student_id=sh["student_id"], academic_year_id=batch["academic_year_id"], amount=sh["amount"], method=batch["method"],
+                     payment_date=batch["payment_date"], reference_no=batch.get("reference_no"), payer_name=batch.get("payer_name"),
+                     notes=batch.get("notes"), allocations=[] if as_advance else [AllocIn(**a) for a in sh["allocations"]],
+                     auto_allocate=False if as_advance else sh["auto_allocate"], idempotency_key=sh["payment_key"])
+
+
+async def process_batch(db, user: dict, batch: dict, request: Request | None = None, as_advance: bool = False) -> dict:
+    """Record every not-yet-completed child payment of a family collection; each child's result is kept on the batch."""
+    for i, sh in enumerate(batch["shares"]):
+        if sh["status"] == "completed":
+            continue
+        upd = {"attempts": sh.get("attempts", 0) + 1, "updated_at": F.now()}
+        try:
+            r = await record_payment(db, user, _share_payment_in(batch, sh, as_advance), group_id=batch["group_id"], request=request)
+            ok = r["status"] == "recorded"
+            upd.update({"status": "completed" if ok else "failed", "payment_id": r["id"], "receipt_no": r.get("receipt_no"),
+                        "error": None if ok else f"Payment is {r['status']}", "recorded_as_advance": as_advance})
+        except HTTPException as e:
+            d = e.detail if isinstance(e.detail, dict) else {"message": str(e.detail)}
+            upd.update({"status": "failed", "error": d.get("message"), "error_code": d.get("code")})
+        await db.fee_payment_batches.update_one({"_id": batch["_id"]}, {"$set": {f"shares.{i}.{k}": v for k, v in upd.items()}})
+        P.fault("family.after_share")
+    b = await db.fee_payment_batches.find_one({"_id": batch["_id"]})
+    n = sum(s["status"] == "completed" for s in b["shares"])
+    status = "completed" if n == len(b["shares"]) else ("partial" if n else "failed")
+    await db.fee_payment_batches.update_one({"_id": b["_id"]}, {"$set": {"status": status, "completed_count": n, "updated_at": F.now()}})
+    return {**b, "status": status, "completed_count": n}
+
+
+async def batch_out(db, b: dict, fresh: set[str] = frozenset()) -> dict:
+    ids = [F.oid(s["payment_id"]) for s in b["shares"] if s["status"] == "completed"]
+    pays = {str(p["_id"]): p for p in await db.fee_payments.find({"_id": {"$in": ids}}).to_list(100)}
+    payments = [{**F.out(pays[s["payment_id"]]), "duplicate": s["payment_id"] not in fresh} for s in b["shares"] if s.get("payment_id") in pays]
+    return {**F.out(b), "batch_id": str(b["_id"]), "payments": payments, "total": sum(p["amount"] for p in payments),
+            "failed": [{k: s.get(k) for k in ("student_id", "student_name", "amount", "error")} for s in b["shares"] if s["status"] != "completed"]}
+
+
 @router.post("/families/{fid}/payments", status_code=201)
 async def family_payment(fid: str, payload: FamilyPaymentIn, request: Request, user: dict = Depends(require_permission(P_FEES_COLLECT))):
     db, tid = get_db(), user["tenant_id"]
     if not await db.families.find_one({"_id": F.oid(fid), "tenant_id": tid}):
         F.err(404, "not_found", "Family not found")
-    members = {str(s["_id"]) for s in await db.students.find({"tenant_id": tid, "family_id": fid}, {"_id": 1}).to_list(50)}
+    batch = await db.fee_payment_batches.find_one({"tenant_id": tid, "idempotency_key": payload.idempotency_key})
+    if batch:
+        if batch["family_id"] != fid or sorted((s["student_id"], s["amount"]) for s in batch["shares"]) != sorted((s.student_id, s.amount) for s in payload.shares):
+            F.err(409, "idempotency_mismatch", "This collection was already submitted with different amounts. Start a new collection.")
+        before = {s.get("payment_id") for s in batch["shares"] if s["status"] == "completed"}
+        if batch["status"] in ("completed",):
+            return await batch_out(db, batch)
+        b = await process_batch(db, user, batch, request)
+        return await batch_out(db, b, {s.get("payment_id") for s in b["shares"] if s["status"] == "completed"} - before)
+    members = {str(s["_id"]): s for s in await db.students.find({"tenant_id": tid, "family_id": fid}).to_list(50)}
     if any(sh.student_id not in members for sh in payload.shares) or len({sh.student_id for sh in payload.shares}) != len(payload.shares):
         F.err(422, "invalid_share", "Each share must be a different student of this family")
-    group = f"FAM-{payload.idempotency_key}"
-    from app.api.v1.fee_billing_routes import REF_REQUIRED, _plan_allocations
     if payload.method in REF_REQUIRED and not (payload.reference_no or "").strip():
         F.err(422, "reference_required", "A reference number is required for this payment method")
     for sh in payload.shares:
-        if not await db.fee_payments.find_one({"tenant_id": tid, "idempotency_key": f"{payload.idempotency_key}:{sh.student_id}"}):
-            await _plan_allocations(db, tid, sh.student_id, payload.academic_year_id, sh.amount, sh.allocations, sh.auto_allocate and not sh.allocations)
-    results = []
-    for sh in payload.shares:
-        p = PaymentIn(student_id=sh.student_id, academic_year_id=payload.academic_year_id, amount=sh.amount, method=payload.method,
-                      payment_date=payload.payment_date, reference_no=payload.reference_no, payer_name=payload.payer_name, notes=payload.notes,
-                      allocations=sh.allocations, auto_allocate=sh.auto_allocate and not sh.allocations,
-                      idempotency_key=f"{payload.idempotency_key}:{sh.student_id}")
-        results.append(await record_payment(db, user, p, group_id=group, request=request))
-    return {"group_id": group, "payments": results, "total": sum(r["amount"] for r in results)}
+        await _plan_allocations(db, tid, sh.student_id, payload.academic_year_id, sh.amount, sh.allocations, sh.auto_allocate and not sh.allocations)
+    group = f"FAM-{payload.idempotency_key}"
+    doc = {"tenant_id": tid, "family_id": fid, "idempotency_key": payload.idempotency_key, "group_id": group,
+           "academic_year_id": payload.academic_year_id, "method": payload.method, "payment_date": payload.payment_date,
+           "reference_no": payload.reference_no, "payer_name": payload.payer_name, "notes": payload.notes, "status": "processing",
+           "shares": [{"student_id": sh.student_id, "student_name": " ".join(x for x in [members[sh.student_id].get("first_name"), members[sh.student_id].get("last_name")] if x),
+                       "amount": sh.amount, "allocations": [a.model_dump() for a in sh.allocations], "auto_allocate": sh.auto_allocate and not sh.allocations,
+                       "payment_key": f"{payload.idempotency_key}:{sh.student_id}", "status": "pending"} for sh in payload.shares],
+           "total": sum(sh.amount for sh in payload.shares), "created_by": user["id"], "created_by_name": user.get("full_name"), "created_at": F.now()}
+    try:
+        doc["_id"] = (await db.fee_payment_batches.insert_one(doc)).inserted_id
+    except DuplicateKeyError:
+        F.err(409, "in_progress", "This collection is already being saved. Refresh in a moment.")
+    b = await process_batch(db, user, doc, request)
+    await log_event(action="fees.family_collection", resource="fee_payment_batch", resource_id=str(doc["_id"]), tenant_id=tid, actor=user,
+                    request=request, new_value={"total": doc["total"], "shares": len(doc["shares"])}, metadata={"status": b["status"]})
+    return await batch_out(db, b, {s.get("payment_id") for s in b["shares"]})
+
+
+@router.get("/payment-batches")
+async def list_batches(academic_year_id: str, family_id: str | None = None, status: str | None = None,
+                       user: dict = Depends(require_permission(P_FEES_VIEW))):
+    q = {"tenant_id": user["tenant_id"], "academic_year_id": academic_year_id}
+    if family_id: q["family_id"] = family_id
+    if status == "incomplete": q["status"] = {"$in": ["processing", "partial", "failed"]}
+    elif status: q["status"] = status
+    return [F.out(b) for b in await get_db().fee_payment_batches.find(q).sort("created_at", -1).to_list(200)]
+
+
+class RetryIn(BaseModel):
+    as_advance: bool = False
+
+
+@router.post("/payment-batches/{bid}/retry")
+async def retry_batch(bid: str, payload: RetryIn, request: Request, user: dict = Depends(require_permission(P_FEES_COLLECT))):
+    db = get_db()
+    b = await db.fee_payment_batches.find_one({"_id": F.oid(bid), "tenant_id": user["tenant_id"]})
+    if not b:
+        F.err(404, "not_found", "Collection not found")
+    if b["status"] == "completed":
+        return await batch_out(db, b)
+    before = {s.get("payment_id") for s in b["shares"] if s["status"] == "completed"}
+    b = await process_batch(db, user, b, request, as_advance=payload.as_advance)
+    await log_event(action="fees.family_collection.retry", resource="fee_payment_batch", resource_id=bid, tenant_id=user["tenant_id"], actor=user,
+                    request=request, new_value={"as_advance": payload.as_advance}, metadata={"status": b["status"]})
+    return await batch_out(db, b, {s.get("payment_id") for s in b["shares"] if s["status"] == "completed"} - before)
 
 
 # ---------------- adjustments / waivers ----------------
@@ -131,30 +214,46 @@ class AdjustmentIn(BaseModel):
     kind: str = Field(pattern="^(increase|decrease|waiver)$")
     amount: int = Field(gt=0)
     reason: str = Field(min_length=5, max_length=500)
+    idempotency_key: str | None = Field(None, min_length=8, max_length=80)
 
 
 class DecisionIn(BaseModel):
     note: str | None = Field(None, max_length=500)
 
 
-async def _apply_adjustment(db, tid, user, adj: dict) -> None:
+async def apply_adjustment(db, tid, user, adj: dict) -> bool:
+    """Post an approved adjustment exactly once (safe to repeat after an interruption)."""
     sign = 1 if adj["kind"] == "increase" else -1
-    d = await F.bump_demand(db, tid, F.oid(adj["demand_id"]), net_delta=sign * adj["amount"], fields={"adjustment_total": sign * adj["amount"]},
-                            require_outstanding=None if sign > 0 else adj["amount"])
-    if not d:
-        await db.fee_adjustments.update_one({"_id": adj["_id"]}, {"$set": {"status": "failed", "failure": "outstanding_changed"}})
+    d = await db.fee_demands.find_one({"_id": F.oid(adj["demand_id"]), "tenant_id": tid})
+    led = P.ledger_entry(user, student_id=d["student_id"], academic_year_id=d["academic_year_id"], enrollment_id=d["enrollment_id"],
+                         family_id=d.get("family_id"), entry_type="waiver" if adj["kind"] == "waiver" else "adjustment",
+                         debit=adj["amount"] if sign > 0 else 0, credit=adj["amount"] if sign < 0 else 0, demand_id=adj["demand_id"],
+                         ref_id=str(adj["_id"]), fee_head_id=d["fee_head_id"],
+                         description=f"{adj['kind'].title()} on {d['fee_head_name']} \u2014 {d['period_label']}: {adj['reason']}")
+    st = await P.apply_op(db, tid, d["_id"], f"adj:{adj['_id']}", net_delta=sign * adj["amount"], fields={"adjustment_total": sign * adj["amount"]},
+                          require_outstanding=None if sign > 0 else adj["amount"], ledger=led)
+    if st == "blocked":
+        await db.fee_adjustments.update_one({"_id": adj["_id"], "status": "approved"}, {"$set": {"status": "failed", "failure": "outstanding_changed"}})
+        return False
+    P.fault("adjustment.before_status")
+    await db.fee_adjustments.update_one({"_id": adj["_id"], "status": "approved"}, {"$set": {"status": "applied", "applied_at": F.now()}})
+    return True
+
+
+async def _apply_adjustment(db, tid, user, adj: dict) -> None:
+    if not await apply_adjustment(db, tid, user, adj):
         F.err(409, "demand_changed", "The demand's outstanding amount is now lower than this adjustment. Nothing was changed.")
-    await db.fee_adjustments.update_one({"_id": adj["_id"]}, {"$set": {"status": "applied", "applied_at": F.now()}})
-    await F.post_ledger(db, tid, user, student_id=d["student_id"], academic_year_id=d["academic_year_id"], enrollment_id=d["enrollment_id"],
-                        family_id=d.get("family_id"), entry_type="waiver" if adj["kind"] == "waiver" else "adjustment",
-                        debit=adj["amount"] if sign > 0 else 0, credit=adj["amount"] if sign < 0 else 0, demand_id=adj["demand_id"],
-                        ref_id=str(adj["_id"]), fee_head_id=d["fee_head_id"],
-                        description=f"{adj['kind'].title()} on {d['fee_head_name']} \u2014 {d['period_label']}: {adj['reason']}")
 
 
 @router.post("/adjustments", status_code=201)
 async def create_adjustment(payload: AdjustmentIn, request: Request, user: dict = Depends(require_permission(P_FEES_ADJUST))):
     db, tid = get_db(), user["tenant_id"]
+    if payload.idempotency_key:
+        dup = await db.fee_adjustments.find_one({"tenant_id": tid, "idempotency_key": payload.idempotency_key})
+        if dup:
+            if dup["status"] == "approved":
+                await apply_adjustment(db, tid, user, dup)
+            return {**F.out(await db.fee_adjustments.find_one({"_id": dup["_id"]})), "duplicate": True}
     d = await db.fee_demands.find_one({"_id": F.oid(payload.demand_id), "tenant_id": tid})
     if not d:
         F.err(404, "not_found", "Demand not found")
@@ -162,12 +261,16 @@ async def create_adjustment(payload: AdjustmentIn, request: Request, user: dict 
         F.err(422, "exceeds_outstanding", "A decrease or waiver cannot exceed the outstanding amount. Refund paid money instead.")
     st = await F.get_settings(db, tid)
     pending = payload.kind != "increase" and F.needs_approval(st, payload.amount)
-    adj = {**payload.model_dump(), "tenant_id": tid, "student_id": d["student_id"], "academic_year_id": d["academic_year_id"],
+    adj = {**payload.model_dump(exclude_none=True), "tenant_id": tid, "student_id": d["student_id"], "academic_year_id": d["academic_year_id"],
            "enrollment_id": d["enrollment_id"], "fee_head_name": d["fee_head_name"], "period_label": d["period_label"],
            "status": "pending" if pending else "approved", "requested_by": user["id"], "requested_by_name": user.get("full_name"),
            "approved_by": None if pending else user["id"], "approval_basis": "needs_approval" if pending else
            ("increase" if payload.kind == "increase" else "within_limit"), "created_at": F.now()}
-    adj["_id"] = (await db.fee_adjustments.insert_one(adj)).inserted_id
+    try:
+        adj["_id"] = (await db.fee_adjustments.insert_one(adj)).inserted_id
+    except DuplicateKeyError:
+        F.err(409, "in_progress", "This adjustment is already being saved. Refresh in a moment.")
+    P.fault("adjustment.after_insert")
     if not pending:
         await _apply_adjustment(db, tid, user, adj)
     await log_event(action=f"fees.{payload.kind}.request", resource="fee_adjustment", resource_id=str(adj["_id"]), tenant_id=tid, actor=user,
@@ -216,11 +319,16 @@ class RefundIn(BaseModel):
     reason: str = Field(min_length=5, max_length=500)
     refund_date: str
     reference_no: str | None = Field(None, max_length=60)
+    idempotency_key: str | None = Field(None, min_length=8, max_length=80)
 
 
 @router.post("/refunds", status_code=201)
 async def request_refund(payload: RefundIn, request: Request, user: dict = Depends(require_permission(P_FEES_REFUND))):
     db, tid = get_db(), user["tenant_id"]
+    if payload.idempotency_key:
+        dup = await db.fee_refunds.find_one({"tenant_id": tid, "idempotency_key": payload.idempotency_key})
+        if dup:
+            return {**F.out(dup), "duplicate": True}
     pay = await db.fee_payments.find_one({"_id": F.oid(payload.payment_id), "tenant_id": tid})
     if not pay:
         F.err(404, "not_found", "Payment not found")
@@ -233,11 +341,14 @@ async def request_refund(payload: RefundIn, request: Request, user: dict = Depen
     available = pay["amount"] - pay.get("refunded_total", 0) - pending
     if payload.amount > available:
         F.err(422, "exceeds_refundable", f"At most {F.money(available, pay['currency'])} can still be refunded from this payment")
-    doc = {**payload.model_dump(), "refund_date": F.parse_date(payload.refund_date).isoformat(), "tenant_id": tid,
+    doc = {**payload.model_dump(exclude_none=True), "refund_date": F.parse_date(payload.refund_date).isoformat(), "tenant_id": tid,
            "student_id": pay["student_id"], "academic_year_id": pay["academic_year_id"], "enrollment_id": pay["enrollment_id"],
            "receipt_no": pay["receipt_no"], "currency": pay["currency"], "status": "requested", "requested_by": user["id"],
            "requested_by_name": user.get("full_name"), "created_at": F.now()}
-    doc["_id"] = (await db.fee_refunds.insert_one(doc)).inserted_id
+    try:
+        doc["_id"] = (await db.fee_refunds.insert_one(doc)).inserted_id
+    except DuplicateKeyError:
+        return {**F.out(await db.fee_refunds.find_one({"tenant_id": tid, "idempotency_key": payload.idempotency_key})), "duplicate": True}
     await log_event(action="fees.refund.request", resource="fee_refund", resource_id=str(doc["_id"]), tenant_id=tid, actor=user, request=request,
                     new_value=payload.model_dump(), metadata={"receipt_no": pay["receipt_no"]})
     return F.out(doc)
@@ -268,30 +379,32 @@ async def decide_refund(rid: str, action: str, payload: DecisionIn, request: Req
         await log_event(action="fees.refund.reject", resource="fee_refund", resource_id=rid, tenant_id=tid, actor=user, request=request,
                         new_value={"note": payload.note})
         return F.out(await db.fee_refunds.find_one({"_id": r["_id"]}))
-    claim = await db.fee_refunds.update_one({"_id": r["_id"], "status": "requested"}, {"$set": {"status": "processing"}})
+    claim = await db.fee_refunds.update_one({"_id": r["_id"], "status": "requested"}, {"$set": {
+        "status": "processing", "approved_by": user["id"], "approved_by_name": user.get("full_name"), "decision_note": payload.note,
+        "processing_at": F.now()}})
     if not claim.modified_count:
         F.err(409, "invalid_state", "Already decided")
-    pay = await db.fee_payments.find_one({"_id": F.oid(r["payment_id"]), "tenant_id": tid})
-    if pay["status"] != "recorded" or r["amount"] > pay["amount"] - pay.get("refunded_total", 0):
-        await db.fee_refunds.update_one({"_id": r["_id"]}, {"$set": {"status": "requested"}})
-        F.err(409, "payment_changed", "The payment was reversed or already refunded")
+    key = f"ref:{rid}"
+    pay = await P.lock_payment(db, tid, F.oid(r["payment_id"]), "refund", key, user)
+    if not pay or r["amount"] > pay["amount"] - pay.get("refunded_total", 0):
+        if pay:
+            await P.release(db, pay["_id"], key)
+        await P._revert_refund(db, rid)
+        F.err(409, "payment_changed", "The payment was reversed, already refunded, or another change to it is still being saved. Try again.")
     from_adv = min(r["amount"], pay["unallocated"])
-    left, released, allocs = r["amount"] - from_adv, [], list(pay["allocations"])
+    left, released, allocs = r["amount"] - from_adv, [], [dict(a) for a in pay["allocations"]]
     for a in reversed(allocs):
         if left <= 0: break
         take = min(left, a["amount"])
         if take <= 0: continue
-        await F.bump_demand(db, tid, F.oid(a["demand_id"]), paid_delta=-take)
         a["amount"] -= take; left -= take
         released.append({"demand_id": a["demand_id"], "amount": take, "fee_head_name": a["fee_head_name"], "period_label": a["period_label"]})
-    await db.fee_payments.update_one({"_id": pay["_id"]}, {"$set": {"allocations": allocs},
-                                                          "$inc": {"unallocated": -from_adv, "refunded_total": r["amount"]}})
-    await db.fee_refunds.update_one({"_id": r["_id"]}, {"$set": {"status": "approved", "approved_by": user["id"], "approved_by_name": user.get("full_name"),
-                                                                "approved_at": F.now(), "decision_note": payload.note, "from_advance": from_adv,
-                                                                "released_allocations": released}})
-    await F.post_ledger(db, tid, user, student_id=r["student_id"], academic_year_id=r["academic_year_id"], enrollment_id=r["enrollment_id"],
-                        family_id=pay.get("family_id"), entry_type="refund", debit=r["amount"], payment_id=r["payment_id"], ref_id=rid,
-                        entry_date=r["refund_date"], description=f"Refund from {r['receipt_no']} by {r['method']}: {r['reason']}")
+    plan = {"items": released, "amount": r["amount"], "from_advance": from_adv, "new_allocations": allocs, "refund_date": r["refund_date"],
+            "description": f"Refund from {r['receipt_no']} by {r['method']}: {r['reason']}"}
+    await db.fee_refunds.update_one({"_id": r["_id"]}, {"$set": {"plan": plan}})
+    await P.set_plan(db, pay["_id"], key, plan)
+    P.fault("refund.after_plan")
+    await P.run_payment_op(db, tid, await db.fee_payments.find_one({"_id": pay["_id"]}))
     await log_event(action="fees.refund.approve", resource="fee_refund", resource_id=rid, tenant_id=tid, actor=user, request=request,
                     new_value={"amount": r["amount"], "method": r["method"], "refund_date": r["refund_date"], "note": payload.note},
                     metadata={"requested_by": r["requested_by"], "payment_id": r["payment_id"], "from_advance": from_adv, "released": released})

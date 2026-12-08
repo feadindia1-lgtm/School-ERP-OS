@@ -96,6 +96,44 @@ minor units (e.g. paise). Online payment gateways are not part of this release.
 The admission fee status on applications is only an admission-stage marker; it is shown on the student account
 but is not a payment and is not part of the ledger.
 
+### Fee bills vs receipts
+
+A *demand* is an internal line (one student + fee head + period). The family-facing document is the **fee bill**:
+*Collect & accounts → student → Fee bill (PDF)* (or *Bill: unpaid due today*). It shows school, student, admission
+no., academic year, class/section, each fee head and period with due date, discounts, late fees, adjustments, net,
+paid and balance, plus totals, overdue, next due date, advance held, and currency. Printing a bill changes nothing.
+Payment **receipts** stay separate (one numbered receipt per payment).
+
+### Recovery after an interruption (admins)
+
+The database here runs without multi-document transactions, so every money movement is saved as a keyed step on
+the record it changes, together with the ledger entry it implies. Ledger entries are written by that key, so a
+step can never be applied or written twice.
+
+- **Retry is always safe.** Resubmitting the same payment/collection/adjustment/refund request (same idempotency key,
+  sent automatically by the screens) finishes an interrupted save instead of creating a second one. Re-running
+  demand generation or late fees also writes any ledger entries an earlier run missed.
+- **Fee setup → Data health → Run recovery** completes or safely rolls back anything left half-done for 2+
+  minutes: payments still "posting", interrupted allocations / reversals / refunds, approved adjustments not yet
+  applied, interrupted family collections, missing ledger entries and wrong demand statuses. Running it again
+  is harmless. If a recovered payment can no longer be allocated to the demand it was meant for (because the
+  demand was paid meanwhile), the money is kept as an **advance** on the student and flagged on the receipt row.
+- While an allocation, reversal or refund is being saved, other changes to the *same payment* get a "still being
+  saved" message — wait a moment or run recovery.
+- **Family collections** keep a batch with each child's result. If only some children were recorded, the family
+  view lists the collection with *Retry* (same allocations) or *Retry, keep as advance*; completed children are
+  never recorded twice.
+- Concurrent requests cannot over-allocate a demand, over-refund a payment or issue duplicate receipt numbers
+  (receipt numbers and ledger event keys are unique per school).
+
+### Older enrollments without a class link
+
+Enrollments created before the academic class/section links are matched by name only when exactly one class (and
+section) fits. Unmatched, ambiguous, duplicate-named, missing-section or doubly-enrolled students are **not billed**;
+generation reports them as `enrollment_needs_mapping` with the reason. Fix them in **Fee setup → Data health**:
+pick the class and section (the enrollment keeps its ID; the change is audited). Students with two active
+enrollments must be corrected in the student record. Already-issued demands and payments are never changed.
+
 
 ## Tests
 
@@ -107,7 +145,10 @@ cd backend && python -m pytest tests/test_tt_review_workbook.py -n 0 -q
 cd backend && python -m pytest tests/test_tt_review_workbook_edge.py -n 0 -q
 cd backend && python -m pytest tests/test_tt_half_day.py -q
 cd backend && python -m pytest tests/test_fees.py -q
+cd backend && python -m pytest tests/test_fees_integrity.py -q
 ```
+
+Run the two fee suites as separate commands (each pins its own throw-away database).
 
 `test_tt_half_day.py` also refuses to start unless `MONGO_URL` points at a local MongoDB (`localhost`,
 `127.0.0.1`, `::1`) or a host listed in `TEST_MONGO_ALLOWED_HOSTS`.

@@ -45,7 +45,9 @@ export function FeeBillingPage() {
           {result && (
             <div className="text-xs space-y-1" data-testid="generate-result">
               <div className="text-sm font-semibold">{result.dry_run ? "Preview: " : ""}{result.created} new · {result.already_issued} already issued · {ctx.fmt(result.total_net)} · {result.students} students</div>
-              {result.skipped.length > 0 && <div className="text-amber-800">{result.skipped.length} skipped (e.g. {result.skipped[0].reason.replace(/_/g, " ")})</div>}
+              {result.skipped.length > 0 && <div className="text-amber-800" data-testid="generate-skipped">{result.skipped.length} skipped (e.g. {result.skipped[0].reason.replace(/_/g, " ")})</div>}
+              {result.skipped.some((s) => s.reason === "enrollment_needs_mapping") && <div className="text-amber-800" data-testid="generate-needs-mapping">{result.skipped.filter((s) => s.reason === "enrollment_needs_mapping").length} student(s) not billed because their enrollment matches no class or more than one class/section. Map them in Fee setup → Data health, then generate again.</div>}
+              {result.ledger_repaired > 0 && <div className="text-emerald-700" data-testid="generate-ledger-repaired">{result.ledger_repaired} missing ledger entr(ies) from an earlier interrupted run were written.</div>}
               {result.preview.slice(0, 12).map((p, i) => <div key={i} className="font-mono">{p.student_name} · {p.fee_head_name} · {p.period_label} · {ctx.fmt(p.net)}{p.discount ? ` (−${ctx.fmt(p.discount)})` : ""}</div>)}
             </div>
           )}

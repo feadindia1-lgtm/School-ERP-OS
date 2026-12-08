@@ -62,17 +62,17 @@ function StudentAccount({ ctx, sid }) {
   useEffect(() => { load(); }, [load]);
   if (!acct) return null;
   const run = async (fn, ok) => { await fn(); toast.success(ok); load(); };
-  const adjust = (d) => setAction({
+  const adjust = (d, key = newKey()) => setAction(({
     title: `Adjust ${d.fee_head_name} — ${d.period_label}`, note: `Outstanding ${ctx.fmt(d.outstanding)}. Decreases and waivers above the school limit wait for approval.`,
     fields: [{ key: "kind", label: "Type", type: "select", options: KIND_OPTS, required: true }, { key: "amount", label: "Amount", required: true }, { key: "reason", label: "Reason", required: true }],
-    onSubmit: (v) => run(() => api.post(`${F}/adjustments`, { demand_id: d.id, kind: v.kind, amount: ctx.toMinor(v.amount), reason: v.reason }), v.kind === "increase" ? "Charge added" : "Saved — applied now, or waiting for approval if above the school limit"),
-  });
-  const refund = (p) => setAction({
+    onSubmit: (v) => run(() => api.post(`${F}/adjustments`, { demand_id: d.id, kind: v.kind, amount: ctx.toMinor(v.amount), reason: v.reason, idempotency_key: key }), v.kind === "increase" ? "Charge added" : "Saved — applied now, or waiting for approval if above the school limit"),
+  }));
+  const refund = (p, key = newKey()) => setAction(({
     title: `Refund from ${p.receipt_no}`, note: "A different person must approve the refund before it is recorded.",
     fields: [{ key: "amount", label: "Amount", required: true }, { key: "method", label: "Refund method", type: "select", required: true, options: (ctx.settings?.refund_methods || []).map((m) => [m, m.replace("_", " ")]) },
       { key: "refund_date", label: "Refund date", type: "date", initial: todayLocal(), required: true }, { key: "reference_no", label: "Reference no." }, { key: "reason", label: "Reason", required: true }],
-    onSubmit: (v) => run(() => api.post(`${F}/refunds`, { payment_id: p.id, amount: ctx.toMinor(v.amount), method: v.method, reason: v.reason, refund_date: v.refund_date, reference_no: v.reference_no || null }), "Refund requested"),
-  });
+    onSubmit: (v) => run(() => api.post(`${F}/refunds`, { payment_id: p.id, amount: ctx.toMinor(v.amount), method: v.method, reason: v.reason, refund_date: v.refund_date, reference_no: v.reference_no || null, idempotency_key: key }), "Refund requested"),
+  }));
   const reverse = (p) => setAction({
     title: `Reverse ${p.receipt_no}?`, note: "Use for bounced cheques or wrong entries. The receipt stays on record, marked reversed, and its dues reopen.", submitLabel: "Reverse payment",
     fields: [{ key: "reason", label: "Reason", required: true }],
@@ -96,6 +96,8 @@ function StudentAccount({ ctx, sid }) {
         <h2 className="font-heading text-2xl font-black" data-testid="account-student-name">{acct.student.name}</h2>
         <span className="font-mono text-xs">{acct.student.admission_number} · {acct.enrollment?.class_name || "not enrolled"} {acct.enrollment?.section || ""}</span>
         <Button size="sm" variant="outline" onClick={concession} data-testid="btn-request-concession">Add concession</Button>
+        <Button size="sm" variant="outline" onClick={() => downloadFile(`${F}/students/${sid}/bill.pdf`, { academic_year_id: ctx.yearId }, "fee-bill.pdf")} data-testid="btn-fee-bill">Fee bill (PDF)</Button>
+        <Button size="sm" variant="ghost" onClick={() => downloadFile(`${F}/students/${sid}/bill.pdf`, { academic_year_id: ctx.yearId, open_only: true, up_to_date: todayLocal() }, "fee-bill-dues.pdf")} data-testid="btn-fee-bill-dues">Bill: unpaid due today</Button>
       </div>
       {acct.admission_fee_note && <div className="text-xs border-l-4 border-sky-500 bg-sky-50 p-2" data-testid="admission-fee-note">Admission fee on application: <b>{acct.admission_fee_note.fee_status || "not set"}</b>{acct.admission_fee_note.reference ? ` (ref ${acct.admission_fee_note.reference})` : ""}. {acct.admission_fee_note.note}.</div>}
       <Totals t={acct.totals} fmt={ctx.fmt} testid="account-totals" />
@@ -119,7 +121,7 @@ function StudentAccount({ ctx, sid }) {
         {acct.payments.map((p) => (
           <div key={p.id} className="flex flex-wrap items-center justify-between gap-2 border-t py-2 text-xs" data-testid={`payment-row-${p.receipt_no}`}>
             <span><b className="font-mono">{p.receipt_no}</b> · {p.payment_date} · {p.method.replace("_", " ")}{p.reference_no ? ` (${p.reference_no})` : ""} · {ctx.fmt(p.amount)}
-              {p.unallocated > 0 && p.status === "recorded" && <> · advance {ctx.fmt(p.unallocated)}</>}{p.refunded_total > 0 && <> · refunded {ctx.fmt(p.refunded_total)}</>} · by {p.collected_by_name} <Pill status={p.status} /></span>
+              {p.unallocated > 0 && p.status === "recorded" && <> · advance {ctx.fmt(p.unallocated)}</>}{p.refunded_total > 0 && <> · refunded {ctx.fmt(p.refunded_total)}</>}{p.kept_as_advance > 0 && <span className="text-amber-700" data-testid={`payment-recovered-${p.receipt_no}`}> · recovered: {ctx.fmt(p.kept_as_advance)} kept as advance</span>} · by {p.collected_by_name} <Pill status={p.status} /></span>
             <span className="flex gap-1">
               <Button size="sm" variant="ghost" onClick={() => downloadFile(`${F}/payments/${p.id}/receipt.pdf`, {}, `${p.receipt_no}.pdf`)} data-testid={`btn-receipt-${p.receipt_no}`}>Receipt</Button>
               {p.status === "recorded" && p.unallocated > 0 && <Button size="sm" variant="ghost" onClick={() => run(() => api.post(`${F}/payments/${p.id}/allocate`, { auto_allocate: true }), "Advance applied to dues").catch((e) => toast.error(formatApiError(e)))} data-testid={`btn-allocate-${p.receipt_no}`}>Use advance</Button>}
@@ -143,6 +145,23 @@ function StudentAccount({ ctx, sid }) {
   );
 }
 
+function BatchStatus({ ctx, batches, onRetry }) {
+  if (!batches.length) return null;
+  return (
+    <Panel title="Family collections needing attention" testid="family-batches">
+      {batches.map((b) => (
+        <div key={b.id} className="border-t py-2 text-xs space-y-1" data-testid={`batch-row-${b.id}`}>
+          <div className="flex flex-wrap items-center gap-2"><b>{b.payment_date}</b> · {b.method} · <Pill status={b.status} testid={`batch-status-${b.id}`} />
+            <Button size="sm" variant="outline" onClick={() => onRetry(b.id, false)} data-testid={`btn-batch-retry-${b.id}`}>Retry</Button>
+            <Button size="sm" variant="ghost" onClick={() => onRetry(b.id, true)} data-testid={`btn-batch-retry-advance-${b.id}`}>Retry, keep as advance</Button></div>
+          {b.shares.map((s) => <div key={s.student_id} data-testid={`batch-share-${b.id}-${s.student_id}`}>{s.student_name}: {ctx.fmt(s.amount)} — <b>{s.status}</b>{s.receipt_no ? ` (${s.receipt_no})` : ""}{s.error ? <span className="text-red-700"> — {s.error}</span> : null}</div>)}
+        </div>
+      ))}
+      <p className="text-xs text-[var(--tinted-grey-500)]">Completed children keep their receipts. Retrying only records the children still pending or failed, never twice.</p>
+    </Panel>
+  );
+}
+
 function FamilyAccount({ ctx }) {
   const [families, setFamilies] = useState([]);
   const [fid, setFid] = useState("");
@@ -150,23 +169,36 @@ function FamilyAccount({ ctx }) {
   const [shares, setShares] = useState({});
   const [pay, setPay] = useState({ method: "cash", reference_no: "", payer_name: "" });
   const [key, setKey] = useState(newKey);
+  const [batches, setBatches] = useState([]);
   useEffect(() => { api.get("/school/families").then(({ data }) => setFamilies(data)).catch(() => setFamilies([])); }, []);
   const load = useCallback(async () => {
     if (!fid || !ctx.yearId) return;
-    try { setAcct((await api.get(`${F}/families/${fid}/account`, { params: { academic_year_id: ctx.yearId } })).data); setShares({}); } catch (e) { toast.error(formatApiError(e)); }
+    try {
+      setAcct((await api.get(`${F}/families/${fid}/account`, { params: { academic_year_id: ctx.yearId } })).data); setShares({});
+      setBatches((await api.get(`${F}/payment-batches`, { params: { academic_year_id: ctx.yearId, family_id: fid, status: "incomplete" } })).data);
+    } catch (e) { toast.error(formatApiError(e)); }
   }, [fid, ctx.yearId]);
   useEffect(() => { load(); }, [load]);
+  const report = (data) => {
+    const ok = `${data.payments.length} receipt(s): ${data.payments.map((p) => p.receipt_no).join(", ")}`;
+    if (data.status === "completed") toast.success(ok);
+    else toast.warning(`Collection ${data.status}. ${ok}. Not recorded: ${data.failed.map((f) => `${f.student_name} (${f.error})`).join("; ")}`);
+  };
+  const retry = async (bid, asAdvance) => {
+    try { report((await api.post(`${F}/payment-batches/${bid}/retry`, { as_advance: asAdvance })).data); load(); } catch (e) { toast.error(formatApiError(e)); }
+  };
   const collect = async () => {
     try {
       const list = Object.entries(shares).filter(([, v]) => ctx.toMinor(v) > 0).map(([student_id, v]) => ({ student_id, amount: ctx.toMinor(v) }));
       const { data } = await api.post(`${F}/families/${fid}/payments`, { academic_year_id: ctx.yearId, payment_date: todayLocal(), idempotency_key: key, ...pay, reference_no: pay.reference_no || null, shares: list });
-      toast.success(`${data.payments.length} receipt(s): ${data.payments.map((p) => p.receipt_no).join(", ")}`); setKey(newKey()); load();
+      report(data); setKey(newKey()); load();
     } catch (e) { toast.error(formatApiError(e)); }
   };
   return (
     <div className="space-y-4" data-testid="family-account">
       <Select value={fid} onValueChange={setFid}><SelectTrigger className="w-72" data-testid="family-select"><SelectValue placeholder="Choose family" /></SelectTrigger>
         <SelectContent>{families.map((f) => <SelectItem key={f.id} value={f.id}>{f.family_name}</SelectItem>)}</SelectContent></Select>
+      <BatchStatus ctx={ctx} batches={batches} onRetry={retry} />
       {acct && (
         <Panel title={`${acct.family.family_name}: ${ctx.fmt(acct.totals.outstanding)} outstanding`} testid="family-summary">
           {acct.students.map((s) => (

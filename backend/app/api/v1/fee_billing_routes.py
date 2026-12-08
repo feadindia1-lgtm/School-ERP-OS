@@ -2,6 +2,7 @@
 import io
 import uuid
 
+from bson import ObjectId
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -10,9 +11,9 @@ from pymongo.errors import DuplicateKeyError
 from app.core.db import get_db
 from app.core.deps import require_permission
 from app.core.permissions import P_FEES_COLLECT, P_FEES_DEMAND_GENERATE, P_FEES_PAYMENT_REVERSE, P_FEES_VIEW
+from app.services import fee_posting as P
 from app.services import fees as F
 from app.services.audit_service import log_event
-from app.services.numbering import next_number
 
 router = APIRouter(prefix="/school/fees", tags=["fees"])
 REF_REQUIRED = {"cheque", "demand_draft", "bank_transfer", "upi", "card_pos"}
@@ -29,7 +30,6 @@ class GenerateIn(BaseModel):
 
 
 async def _students(db, tid, ids):
-    from bson import ObjectId
     return {str(s["_id"]): s for s in await db.students.find({"tenant_id": tid, "_id": {"$in": [ObjectId(x) for x in ids]}}).to_list(50000)}
 
 
@@ -55,7 +55,9 @@ async def generate_demands(payload: GenerateIn, request: Request, user: dict = D
     for c in await db.fee_concessions.find({"tenant_id": tid, "academic_year_id": yid, "status": "approved", "student_id": {"$in": sids}}).to_list(20000):
         concs.setdefault(c["student_id"], []).append(F.out(c))
     run_id = str(uuid.uuid4())
-    created, existing, total, preview, seen = 0, 0, 0, [], set()
+    created, existing, repaired, total, preview, seen = 0, 0, 0, 0, [], set()
+    if items and not payload.dry_run and not st["currency_locked"]:
+        await db.fee_settings.update_one({"tenant_id": tid}, {"$set": {"currency_locked": True}})
     for it in items:
         head, enr, p, sid = it["head"], it["enrollment"], it["period"], it["student_id"]
         hid = str(head["_id"])
@@ -69,7 +71,8 @@ async def generate_demands(payload: GenerateIn, request: Request, user: dict = D
             pool.append(sib)
         discount, lines = F.compute_discount(it["gross"], hid, p["due_date"], pool)
         s = studs.get(sid, {})
-        doc = {"tenant_id": tid, "academic_year_id": yid, "student_id": sid, "enrollment_id": str(enr["_id"]),
+        did = ObjectId()
+        doc = {"_id": did, "tenant_id": tid, "academic_year_id": yid, "student_id": sid, "enrollment_id": str(enr["_id"]),
                "family_id": s.get("family_id"), "class_id": enr.get("class_id"), "section_id": enr.get("section_id"),
                "class_name": enr.get("class_name"), "section_name": enr.get("section"), "student_name": _name(s),
                "admission_number": s.get("admission_number"), "fee_head_id": hid, "fee_head_name": head["name"],
@@ -79,6 +82,13 @@ async def generate_demands(payload: GenerateIn, request: Request, user: dict = D
                "net": it["gross"] - discount, "paid": 0, "outstanding": it["gross"] - discount, "currency": st["currency"],
                "generation_run_id": run_id, "created_at": F.now(), "created_by": user["id"]}
         doc["status"] = F.demand_status(doc)
+        base = {"student_id": sid, "academic_year_id": yid, "enrollment_id": doc["enrollment_id"], "family_id": doc["family_id"],
+                "demand_id": str(did), "fee_head_id": hid, "entry_date": p["due_date"]}
+        doc["posting_ops"] = [P.op(f"dem:{did}:charge", P.ledger_entry(user, **base, entry_type="demand", debit=doc["gross"],
+                                                                     description=f"{head['name']} \u2014 {p['label']}"))]
+        doc["posting_ops"] += [P.op(f"dem:{did}:conc:{i}", P.ledger_entry(user, **base, entry_type="concession", credit=ln["amount"], ref_id=ln.get("concession_id"),
+                                                                         description=f"{ln['name']} on {head['name']} \u2014 {p['label']}"))
+                               for i, ln in enumerate(lines)]
         ident = {"tenant_id": tid, "academic_year_id": yid, "student_id": sid, "fee_head_id": hid, "period_key": p["key"]}
         if payload.dry_run:
             if await db.fee_demands.find_one(ident, {"_id": 1}):
@@ -91,21 +101,17 @@ async def generate_demands(payload: GenerateIn, request: Request, user: dict = D
         try:
             res = await db.fee_demands.update_one(ident, {"$setOnInsert": doc}, upsert=True)
         except DuplicateKeyError:
-            existing += 1; continue
-        if not res.upserted_id:
-            existing += 1; continue
+            res = None
+        if not res or not res.upserted_id:
+            existing += 1
+            prior = await db.fee_demands.find_one({**ident, "posting_ops.posted": False}, {"_id": 1})
+            if prior:
+                repaired += await P.flush_ledger(db, "fee_demands", prior["_id"])
+            continue
         created += 1; total += doc["net"]
-        did = str(res.upserted_id)
-        await F.post_ledger(db, tid, user, student_id=sid, academic_year_id=yid, enrollment_id=doc["enrollment_id"], family_id=doc["family_id"],
-                            entry_type="demand", debit=doc["gross"], demand_id=did, fee_head_id=hid, entry_date=p["due_date"],
-                            description=f"{head['name']} \u2014 {p['label']}")
-        for ln in lines:
-            await F.post_ledger(db, tid, user, student_id=sid, academic_year_id=yid, enrollment_id=doc["enrollment_id"], family_id=doc["family_id"],
-                                entry_type="concession", credit=ln["amount"], demand_id=did, fee_head_id=hid, ref_id=ln.get("concession_id"),
-                                entry_date=p["due_date"], description=f"{ln['name']} on {head['name']} \u2014 {p['label']}")
-    if created and not payload.dry_run and not st["currency_locked"]:
-        await db.fee_settings.update_one({"tenant_id": tid}, {"$set": {"currency_locked": True}})
-    summary = {"run_id": run_id, "dry_run": payload.dry_run, "created": created, "already_issued": existing, "skipped": skipped,
+        P.fault("demand.after_insert")
+        await P.flush_ledger(db, "fee_demands", did)
+    summary = {"run_id": run_id, "dry_run": payload.dry_run, "created": created, "already_issued": existing, "ledger_repaired": repaired, "skipped": skipped,
                "total_net": total, "currency": st["currency"], "students": len(sids)}
     if not payload.dry_run:
         await db.fee_generation_runs.insert_one({**summary, "tenant_id": tid, "academic_year_id": yid, "up_to_date": up_to,
@@ -153,12 +159,15 @@ async def apply_late_fees(payload: LateIn, request: Request, user: dict = Depend
         delta = F.late_fee_target(rule, d, as_of) - d["late_fee"]
         if delta <= 0:
             continue
-        if not await F.bump_demand(db, tid, d["_id"], net_delta=delta, fields={"late_fee": delta}, match={"late_fee": d["late_fee"]}):
+        led = P.ledger_entry(user, student_id=d["student_id"], academic_year_id=d["academic_year_id"], enrollment_id=d["enrollment_id"],
+                             family_id=d.get("family_id"), entry_type="late_fee", debit=delta, demand_id=str(d["_id"]), fee_head_id=d["fee_head_id"],
+                             entry_date=as_of, description=f"Late fee on {d['fee_head_name']} \u2014 {d['period_label']} (as of {as_of})")
+        st_ = await P.apply_op(db, tid, d["_id"], f"late:{d['_id']}:{d['late_fee'] + delta}", net_delta=delta, fields={"late_fee": delta},
+                               match={"late_fee": d["late_fee"]}, ledger=led)
+        if st_ != "applied":
             continue
         charged += 1; total += delta
-        await F.post_ledger(db, tid, user, student_id=d["student_id"], academic_year_id=d["academic_year_id"], enrollment_id=d["enrollment_id"],
-                            family_id=d.get("family_id"), entry_type="late_fee", debit=delta, demand_id=str(d["_id"]), fee_head_id=d["fee_head_id"],
-                            entry_date=as_of, description=f"Late fee on {d['fee_head_name']} \u2014 {d['period_label']} (as of {as_of})")
+        P.fault("late_fee.after_item")
     await log_event(action="fees.late_fees.apply", resource="fee_demand", resource_id=payload.academic_year_id, tenant_id=tid, actor=user,
                     request=request, new_value=payload.model_dump(), metadata={"demands_charged": charged, "total": total})
     return {"demands_charged": charged, "total_late_fee": total, "as_of": as_of}
@@ -211,25 +220,16 @@ async def _plan_allocations(db, tid, student_id, yid, amount, allocations: list[
     return plan
 
 
-async def _apply_plan(db, tid, user, plan: list[dict]) -> list[dict]:
-    """Settle demands; on a concurrent change roll back the ones already settled and fail."""
-    done = []
-    for p in plan:
-        d = p["demand"]
-        if not await F.bump_demand(db, tid, d["_id"], paid_delta=p["amount"], require_outstanding=p["amount"]):
-            for x in done:
-                await F.bump_demand(db, tid, F.oid(x["demand_id"]), paid_delta=-x["amount"])
-            F.err(409, "demand_changed", f"{d['fee_head_name']} {d['period_label']} changed while saving. Refresh and try again.")
-        done.append({"demand_id": str(d["_id"]), "amount": p["amount"], "fee_head_id": d["fee_head_id"], "fee_head_name": d["fee_head_name"],
-                     "period_label": d["period_label"], "allocated_at": F.now(), "allocated_by": user["id"]})
-    return done
+def _plan_items(plan: list[dict]) -> list[dict]:
+    return [{"demand_id": str(p["demand"]["_id"]), "amount": p["amount"], "fee_head_id": p["demand"]["fee_head_id"],
+             "fee_head_name": p["demand"]["fee_head_name"], "period_label": p["demand"]["period_label"]} for p in plan if p["amount"] > 0]
 
 
 async def record_payment(db, user: dict, p: PaymentIn, group_id: str | None = None, request: Request | None = None) -> dict:
     tid = user["tenant_id"]
     dup = await db.fee_payments.find_one({"tenant_id": tid, "idempotency_key": p.idempotency_key})
     if dup:
-        return {**F.out(dup), "duplicate": True}
+        return {**F.out(await P.post_payment(db, tid, dup, on_conflict="advance")), "duplicate": True}
     st = await F.get_settings(db, tid)
     if not st["currency"]:
         F.err(409, "currency_required", "Choose the school's currency in Fee settings first")
@@ -259,30 +259,21 @@ async def record_payment(db, user: dict, p: PaymentIn, group_id: str | None = No
            "method": p.method, "payment_date": pdate, "reference_no": (p.reference_no or "").strip() or None, "payer_name": p.payer_name,
            "notes": p.notes, "collected_by": collector["id"], "collected_by_name": collector.get("full_name"),
            "recorded_by": user["id"], "recorded_by_name": user.get("full_name"), "allocations": [], "unallocated": p.amount,
-           "refunded_total": 0, "status": "saving", "idempotency_key": p.idempotency_key, "group_id": group_id,
-           "channel": "offline", "created_at": F.now()}
+           "refunded_total": 0, "status": "posting", "plan": _plan_items(plan), "posting_ops": [], "receipt_no": None,
+           "idempotency_key": p.idempotency_key, "group_id": group_id, "channel": "offline", "created_at": F.now()}
     try:
         doc["_id"] = (await db.fee_payments.insert_one(doc)).inserted_id
     except DuplicateKeyError:
-        return {**F.out(await db.fee_payments.find_one({"tenant_id": tid, "idempotency_key": p.idempotency_key})), "duplicate": True}
-    try:
-        allocs = await _apply_plan(db, tid, user, plan)
-    except Exception:
-        await db.fee_payments.update_one({"_id": doc["_id"]}, {"$set": {"status": "failed", "idempotency_key": f"{p.idempotency_key}:failed:{doc['_id']}"}})
-        raise
-    receipt = await next_number(tid, st["receipt_prefix"])
-    alloc_total = sum(a["amount"] for a in allocs)
-    await db.fee_payments.update_one({"_id": doc["_id"]}, {"$set": {"status": "recorded", "receipt_no": receipt, "allocations": allocs,
-                                                                   "unallocated": p.amount - alloc_total}})
-    await F.post_ledger(db, tid, user, student_id=p.student_id, academic_year_id=p.academic_year_id, enrollment_id=doc["enrollment_id"],
-                        family_id=doc["family_id"], entry_type="payment", credit=p.amount, payment_id=str(doc["_id"]), entry_date=pdate,
-                        description=f"Payment {receipt} ({p.method}{', ref ' + doc['reference_no'] if doc['reference_no'] else ''})"
-                                    + (f"; {F.money(p.amount - alloc_total, st['currency'])} kept as advance" if p.amount > alloc_total else ""))
+        dup = await db.fee_payments.find_one({"tenant_id": tid, "idempotency_key": p.idempotency_key})
+        return {**F.out(await P.post_payment(db, tid, dup, on_conflict="advance")), "duplicate": True}
+    P.fault("payment.after_insert")
+    final = await P.post_payment(db, tid, doc, on_conflict="fail")
+    receipt, allocs = final["receipt_no"], final["allocations"]
     await log_event(action="fees.payment.record", resource="fee_payment", resource_id=str(doc["_id"]), tenant_id=tid, actor=user, request=request,
                     new_value={"receipt_no": receipt, "amount": p.amount, "method": p.method, "reference_no": doc["reference_no"],
                                "payment_date": pdate, "allocations": [{k: a[k] for k in ("demand_id", "amount")} for a in allocs]},
                     metadata={"student_id": p.student_id, "collected_by": collector["id"], "group_id": group_id})
-    return {**F.out(await db.fee_payments.find_one({"_id": doc["_id"]})), "duplicate": False}
+    return {**F.out(final), "duplicate": False}
 
 
 @router.post("/payments", status_code=201)
@@ -320,24 +311,23 @@ class AllocateIn(BaseModel):
 async def allocate_advance(pid: str, payload: AllocateIn, request: Request, user: dict = Depends(require_permission(P_FEES_COLLECT))):
     db, tid = get_db(), user["tenant_id"]
     pay = await _payment(db, tid, pid)
-    if pay["status"] != "recorded" or pay["unallocated"] <= 0:
-        F.err(409, "no_advance", "This payment has no unallocated advance")
-    plan = await _plan_allocations(db, tid, pay["student_id"], pay["academic_year_id"], pay["unallocated"], payload.allocations, payload.auto_allocate)
-    amt = sum(p["amount"] for p in plan)
-    if not amt:
-        F.err(422, "nothing_to_allocate", "No open demands to allocate to")
-    res = await db.fee_payments.update_one({"_id": pay["_id"], "status": "recorded", "unallocated": {"$gte": amt}}, {"$inc": {"unallocated": -amt}})
-    if not res.modified_count:
-        F.err(409, "payment_changed", "The advance changed while saving. Refresh and try again.")
+    key = f"adv:{uuid.uuid4().hex}"
+    pay = await P.lock_payment(db, tid, pay["_id"], "allocate", key, user, guard={"unallocated": {"$gt": 0}})
+    if not pay:
+        F.err(409, "no_advance", "This payment has no unallocated advance, or another change to it is still being saved")
     try:
-        allocs = await _apply_plan(db, tid, user, plan)
+        plan = _plan_items(await _plan_allocations(db, tid, pay["student_id"], pay["academic_year_id"], pay["unallocated"],
+                                                   payload.allocations, payload.auto_allocate))
+        if not plan:
+            F.err(422, "nothing_to_allocate", "No open demands to allocate to")
     except Exception:
-        await db.fee_payments.update_one({"_id": pay["_id"]}, {"$inc": {"unallocated": amt}})
+        await P.release(db, pay["_id"], key)
         raise
-    await db.fee_payments.update_one({"_id": pay["_id"]}, {"$push": {"allocations": {"$each": allocs}}})
+    await P.set_plan(db, pay["_id"], key, {"items": plan})
+    done = await P.run_payment_op(db, tid, await db.fee_payments.find_one({"_id": pay["_id"]}))
     await log_event(action="fees.payment.allocate", resource="fee_payment", resource_id=pid, tenant_id=tid, actor=user, request=request,
-                    new_value={"allocations": [{k: a[k] for k in ("demand_id", "amount")} for a in allocs]})
-    return F.out(await db.fee_payments.find_one({"_id": pay["_id"]}))
+                    new_value={"allocations": [{k: a[k] for k in ("demand_id", "amount")} for a in plan]})
+    return F.out(done)
 
 
 class ReverseIn(BaseModel):
@@ -352,16 +342,13 @@ async def reverse_payment(pid: str, payload: ReverseIn, request: Request, user: 
         F.err(409, "invalid_state", "Only recorded payments can be reversed")
     if await db.fee_refunds.count_documents({"tenant_id": tid, "payment_id": pid, "status": {"$in": ["requested", "approved"]}}):
         F.err(409, "has_refunds", "This payment has refunds; it cannot also be reversed")
-    res = await db.fee_payments.update_one({"_id": pay["_id"], "status": "recorded"}, {"$set": {
-        "status": "reversed", "reversed_by": user["id"], "reversed_by_name": user.get("full_name"), "reversed_at": F.now(), "reversal_reason": payload.reason}})
-    if not res.modified_count:
-        F.err(409, "invalid_state", "This payment was already reversed")
-    for a in pay["allocations"]:
-        if a["amount"] > 0:
-            await F.bump_demand(db, tid, F.oid(a["demand_id"]), paid_delta=-a["amount"])
-    await F.post_ledger(db, tid, user, student_id=pay["student_id"], academic_year_id=pay["academic_year_id"], enrollment_id=pay["enrollment_id"],
-                        family_id=pay.get("family_id"), entry_type="payment_reversal", debit=pay["amount"], payment_id=pid,
-                        description=f"Reversal of {pay['receipt_no']}: {payload.reason}")
+    key = f"rev:{pid}"
+    pay = await P.lock_payment(db, tid, pay["_id"], "reverse", key, user, guard={"refunded_total": 0})
+    if not pay:
+        F.err(409, "invalid_state", "This payment was already reversed or refunded, or another change to it is still being saved")
+    items = [{k: a[k] for k in ("demand_id", "amount", "fee_head_name", "period_label")} for a in pay["allocations"] if a["amount"] > 0]
+    await P.set_plan(db, pay["_id"], key, {"items": items, "reason": payload.reason})
+    await P.run_payment_op(db, tid, await db.fee_payments.find_one({"_id": pay["_id"]}))
     await log_event(action="fees.payment.reverse", resource="fee_payment", resource_id=pid, tenant_id=tid, actor=user, request=request,
                     old_value={"status": "recorded"}, new_value={"status": "reversed", "reason": payload.reason},
                     metadata={"receipt_no": pay["receipt_no"], "amount": pay["amount"]})
