@@ -1,0 +1,40 @@
+{
+  "summary": "Frontend-only test of the Prompt 8 follow-up (fee financial integrity + demand docs) on a throwaway school test-fint-334503, set up via API (year 2026-27, Class 1/A, family TEST_Verma with 2 students, a third student enrolled as 'Class 77', INR, monthly Tuition 1000, structure assigned to Class 1). Most flows work: Data health tab (recovery-healthy, btn-run-recovery toast 'Nothing needed recovery'), mapping-panel lists the Class 77 student with a reason, mapping via class/section selects + btn-map removes the row and shows mapping-empty; Billing shows generate-needs-mapping; fee bill buttons download BILL-*.pdf; receipt download; refund and adjustment dialogs (double-clicked, only one record each); a double-clicked payment made only one payment; family collect for 2 children gave '2 receipt(s): ...' toast and family-batches did not appear after the fully successful collection. Problems: (1) after mapping, generating again issues NO demands for the mapped student, and nothing says why, because fee assignments are saved per student when a structure is assigned. (2) A double-click or other duplicate request skips a receipt number. (3) The Fee setup tab bar overflows sideways at 390px.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /school/fees/payments and POST /school/fees/families/{fid}/payments (fee_posting.post_payment)", "issue": "Duplicate requests sent at the same moment with the same idempotency key (a UI double-click) skip a receipt number. Both requests see status 'posting' and both call next_number(), but only one conditional update wins, so a number is used up and the receipt series has gaps. Observed: RCPT-...000002 skipped after a double-click on a student payment, and 000005 skipped after a double-click on a family collect. No duplicate payments or ledger entries were created and the money totals are correct. Fix: give out the receipt number only after the request has won a claim (e.g. use find_one_and_update to move status posting->numbering, then fetch the number), or set receipt_no with a {receipt_no: null} guard taken from a reservation only the winner uses."},
+      {"endpoint": "POST /school/fees/enrollment-mapping/{eid} + demand generation", "issue": "Mapping a legacy enrollment does not create a fee_assignment. Structures are assigned as per-student snapshots (assign_structure loops over enrollments that already have class_id), so a student mapped after the structure was assigned is not billed when demands are generated again. The result says '0 new · 6 already issued · 2 students' with no skip reason. It only worked after POST /structures/{id}/assign {class_ids:[Class 1]} was called again (then 3 new demands were issued). Fix: when mapping, auto-assign the active structures that cover the target class/section (or report it), or have generation skip with a reason like 'no_fee_assignment'; at minimum the mapping toast/note should say to re-assign the structure."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "PaymentForm / FamilyAccount / ActionDialog submit", "issue": "Submit buttons stay enabled while the request is running. A double-click sends 2 requests: the idempotency key correctly stops duplicates, but the user sees two toasts ('Receipt X recorded (already saved)' + 'Receipt X recorded') and a receipt number is skipped. Add a busy state that disables btn-record-payment, btn-family-collect and dialog-submit while saving.", "selector": "[data-testid=btn-record-payment], [data-testid=btn-family-collect]", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [
+      {"flow": "Enrollment mapping -> regenerate", "issue": "The review request expects 'regenerating then issues demands for that student'. It did not, because no structure assignment exists for the mapped student (see backend minor issue). The UI gives no hint after mapping.", "affected_selectors": ["btn-map-<id>", "btn-generate-issue", "generate-result"]}
+    ],
+    "design_issues": [
+      {"screen": "Fee setup at 390px (mobile)", "issues": ["The TabsList now has 5 tabs (with Data health) and is about 473px wide. It does not wrap or scroll, so the whole page scrolls sideways (documentElement.scrollWidth 473 vs 390). Clicking Data health shifts the page left and cuts off the headings and cards. Fix: put overflow-x-auto on the TabsList wrapper, or use flex-wrap h-auto. Billing and Collect pages do not overflow."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/fee_integrity_ui_setup.py"],
+  "action_items": [
+    "Disable fee submit buttons while saving (payment, family collect, ActionDialog submit) to avoid duplicate toasts and skipped receipt numbers",
+    "Allocate receipt numbers only after winning the posting claim so concurrent duplicate requests do not skip numbers",
+    "After enrollment mapping, ensure the student gets the class's structure assignment (auto-assign or clear guidance), or add a 'no fee assignment' skip reason to generation",
+    "Fix horizontal overflow of the Fee setup TabsList at 390px"
+  ],
+  "critical_code_review_comments": [
+    "fee_posting.post_payment: next_number() is called before the conditional update that wins the request, so a request that loses still uses up a number.",
+    "enrollment-mapping only updates student_enrollments; fee_assignments are created only by assign_structure, so mapped students are left with no assignment.",
+    "FeeDataHealth MapRow save has no busy/disabled state either (double-click shows one success toast and then a possible error toast)."
+  ],
+  "updated_files": ["/app/backend/tests/fee_integrity_ui_setup.py (new helper, test-only)"],
+  "success_rate": {"backend": "N/A (frontend only)", "frontend": "85%"},
+  "seed_data_creation": "Created throwaway tenant test-fint-334503 (id 6b17bc73e41db1a05dcb058d) and deleted it at the end, together with all its records by tenant_id (103 docs + 2 counters). umv-hajipur was not touched.",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Setup helper: REACT_APP_BACKEND_URL=... python3 /app/backend/tests/fee_integrity_ui_setup.py writes ids to /tmp/fint.json (it creates student TEST_Lost with a 'Class 77' enrollment). Login: login-email, login-password, login-tenant-slug, then login-submit, wait 4s. Routes: /school/fees/setup|billing|collect. Sonner toasts disappear after about 4s, so poll [data-sonner-toast]. The partial/failed family batch panel (family-batches, retry buttons) was NOT exercised in the UI because no failure could be caused from the UI; the backend pytest covers it. To check for skipped receipt numbers, list fee_payments receipt_no for the tenant.",
+  "rca of the issue": "Skipped receipt numbers: in post_payment, two concurrent requests both read status=='posting' and both call next_number() before the update guarded by {status:'posting'}. Only one update applies and the loser's number is discarded. Mapped student not billed: the generation query is driven by fee_assignments (aq filter); mapping does not create them, so the student is never considered and is not listed as skipped."
+}

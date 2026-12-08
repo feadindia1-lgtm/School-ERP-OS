@@ -6,6 +6,8 @@ that key, so a retry or the recovery sweep can finish or repair an interrupted p
 movements or ledger entries. Operations on one payment are serialised with a durable `pending_op` lock that also
 records the plan, so an interrupted allocation, reversal or refund can be completed from where it stopped.
 """
+import asyncio
+import uuid
 from datetime import timedelta
 
 from pymongo import ReturnDocument
@@ -15,6 +17,7 @@ from app.services import fees as F
 from app.services.numbering import next_number
 
 STALE_AFTER = timedelta(seconds=120)
+FINALIZER_STALE = timedelta(seconds=30)
 FAULTS: set[str] = set()
 
 
@@ -127,7 +130,17 @@ async def post_payment(db, tid: str, pay: dict, on_conflict: str = "fail") -> di
         done.append({**a, "allocated_at": F.now(), "allocated_by": pay["recorded_by"]})
         fault("payment.after_allocation")
     cur = await db.fee_payments.find_one({"_id": pay["_id"]})
-    if cur["status"] == "posting":
+    token = uuid.uuid4().hex
+    claimed = cur["status"] == "posting" and await db.fee_payments.find_one_and_update(
+        {"_id": cur["_id"], "status": "posting", "$or": [{"finalizer": None}, {"finalizer.at": {"$lte": F.now() - FINALIZER_STALE}}]},
+        {"$set": {"finalizer": {"token": token, "at": F.now()}}}, return_document=ReturnDocument.AFTER)
+    if cur["status"] == "posting" and not claimed:
+        for _ in range(25):
+            await asyncio.sleep(0.2)
+            if (await db.fee_payments.find_one({"_id": cur["_id"]}, {"status": 1}))["status"] != "posting":
+                break
+    if claimed:
+        cur = claimed
         st = await F.get_settings(db, tid)
         receipt = cur.get("receipt_no") or await next_number(tid, st["receipt_prefix"])
         alloc_total = sum(a["amount"] for a in done)
@@ -137,7 +150,7 @@ async def post_payment(db, tid: str, pay: dict, on_conflict: str = "fail") -> di
                            academic_year_id=cur["academic_year_id"], enrollment_id=cur["enrollment_id"], family_id=cur.get("family_id"),
                            entry_type="payment", credit=cur["amount"], payment_id=str(cur["_id"]), entry_date=cur["payment_date"],
                            description=f"Payment {receipt} ({cur['method']}{ref}){adv}")
-        await db.fee_payments.update_one({"_id": cur["_id"], "status": "posting"}, {
+        await db.fee_payments.update_one({"_id": cur["_id"], "status": "posting", "finalizer.token": token}, {
             "$set": {"status": "recorded", "receipt_no": receipt, "allocations": done, "unallocated": cur["amount"] - alloc_total,
                      "kept_as_advance": kept, "recovered": on_conflict != "fail", "posted_at": F.now()},
             "$push": {"posting_ops": op(key, led)}})

@@ -272,7 +272,10 @@ def test_20_concurrent_duplicate_payment_requests():
     sid = S["s2"]
     body = {"student_id": sid, "academic_year_id": S["y"], "amount": 10000, "method": "cash", "payment_date": TODAY,
             "idempotency_key": "conc-dup-0001", "auto_allocate": True}
+    seq_before = _db().counters.find_one({"_id": {"$regex": ":RCPT:"}})["seq"]
     rs = _concurrent("acc", [("POST", f"{API}/payments", body)] * 6)
+    seq_after = _db().counters.find_one({"_id": {"$regex": ":RCPT:"}})["seq"]
+    assert seq_after == seq_before + 1, "duplicate requests do not consume receipt numbers"
     assert all(r.status_code == 201 for r in rs), [r.text for r in rs]
     assert len({r.json()["id"] for r in rs}) == 1 and len({r.json()["receipt_no"] for r in rs}) == 1
     assert _db().fee_payments.count_documents({"idempotency_key": "conc-dup-0001"}) == 1
@@ -416,6 +419,17 @@ def test_50_ambiguous_legacy_enrollments_are_skipped_and_mappable():
     assert r2["created"] == 4 and {d["enrollment_id"] for d in db.fee_demands.find({"student_id": s4})} == {e4}
     assert {str(d["_id"]): (d["net"], d["paid"], d["enrollment_id"]) for d in db.fee_demands.find({"_id": {"$in": [ObjectId(k) for k in snapshot]}})} == snapshot
     assert db.audit_logs.count_documents({"action": "fees.enrollment.map"}) == 1
+
+
+def test_51_mapping_adds_class_structure_so_regeneration_bills_student():
+    s8 = _student("Late", "2015-05-05", "Class 88")
+    acc = _as("acc")
+    m = acc.get(f"{API}/enrollment-mapping", params={"academic_year_id": S["y"]}).json()
+    row = next(x for x in m["rows"] if x["student_id"] == s8)
+    sec = next(c for c in m["classes"] if c["id"] == S["c1"])["sections"][0]["id"]
+    r = acc.post(f"{API}/enrollment-mapping/{row['enrollment_id']}", json={"academic_year_id": S["y"], "class_id": S["c1"], "section_id": sec}).json()
+    assert r["structures_assigned"] == ["All"]
+    assert acc.post(f"{API}/demands/generate", json={"academic_year_id": S["y"], "up_to_date": "2026-07-31"}).json()["created"] == 4
 
 
 # ======================= fee bill =======================

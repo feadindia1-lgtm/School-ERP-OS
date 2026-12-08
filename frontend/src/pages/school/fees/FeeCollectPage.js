@@ -22,8 +22,11 @@ function PaymentForm({ ctx, acct, alloc, onDone }) {
   const today = todayLocal();
   const [f, setF] = useState({ amount: "", method: "cash", payment_date: today, reference_no: "", payer_name: "", auto: true });
   const [key, setKey] = useState(newKey);
+  const [busy, setBusy] = useState(false);
   const manual = Object.entries(alloc).filter(([, v]) => ctx.toMinor(v) > 0);
   const save = async () => {
+    if (busy) return;
+    setBusy(true);
     try {
       const { data } = await api.post(`${F}/payments`, {
         student_id: acct.student.id, academic_year_id: ctx.yearId, amount: ctx.toMinor(f.amount), method: f.method, payment_date: f.payment_date,
@@ -32,7 +35,7 @@ function PaymentForm({ ctx, acct, alloc, onDone }) {
       });
       toast.success(`Receipt ${data.receipt_no} recorded${data.duplicate ? " (already saved)" : ""}`);
       setKey(newKey()); setF({ ...f, amount: "", reference_no: "" }); onDone();
-    } catch (e) { toast.error(formatApiError(e)); }
+    } catch (e) { toast.error(formatApiError(e)); } finally { setBusy(false); }
   };
   return (
     <Panel title="Record offline payment" testid="payment-form">
@@ -46,7 +49,7 @@ function PaymentForm({ ctx, acct, alloc, onDone }) {
         <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={f.auto} onChange={(e) => setF({ ...f, auto: e.target.checked })} data-testid="pay-auto" />Settle oldest dues first</label>
       </div>
       {!f.auto && <div className="text-xs text-[var(--tinted-grey-500)]">Allocating {manual.length} demand(s) from the table above; anything left stays as advance.</div>}
-      <Button onClick={save} disabled={!f.amount} data-testid="btn-record-payment">Record payment & issue receipt</Button>
+      <Button onClick={save} disabled={!f.amount || busy} data-testid="btn-record-payment">{busy ? "Saving…" : "Record payment & issue receipt"}</Button>
     </Panel>
   );
 }
@@ -170,6 +173,7 @@ function FamilyAccount({ ctx }) {
   const [pay, setPay] = useState({ method: "cash", reference_no: "", payer_name: "" });
   const [key, setKey] = useState(newKey);
   const [batches, setBatches] = useState([]);
+  const [busy, setBusy] = useState(false);
   useEffect(() => { api.get("/school/families").then(({ data }) => setFamilies(data)).catch(() => setFamilies([])); }, []);
   const load = useCallback(async () => {
     if (!fid || !ctx.yearId) return;
@@ -188,11 +192,13 @@ function FamilyAccount({ ctx }) {
     try { report((await api.post(`${F}/payment-batches/${bid}/retry`, { as_advance: asAdvance })).data); load(); } catch (e) { toast.error(formatApiError(e)); }
   };
   const collect = async () => {
+    if (busy) return;
+    setBusy(true);
     try {
       const list = Object.entries(shares).filter(([, v]) => ctx.toMinor(v) > 0).map(([student_id, v]) => ({ student_id, amount: ctx.toMinor(v) }));
       const { data } = await api.post(`${F}/families/${fid}/payments`, { academic_year_id: ctx.yearId, payment_date: todayLocal(), idempotency_key: key, ...pay, reference_no: pay.reference_no || null, shares: list });
       report(data); setKey(newKey()); load();
-    } catch (e) { toast.error(formatApiError(e)); }
+    } catch (e) { toast.error(formatApiError(e)); } finally { setBusy(false); }
   };
   return (
     <div className="space-y-4" data-testid="family-account">
@@ -213,7 +219,7 @@ function FamilyAccount({ ctx }) {
             <Input placeholder="Reference no." value={pay.reference_no} onChange={(e) => setPay({ ...pay, reference_no: e.target.value })} data-testid="family-pay-reference" />
             <Input placeholder="Paid by" value={pay.payer_name} onChange={(e) => setPay({ ...pay, payer_name: e.target.value })} data-testid="family-pay-payer" />
           </div>
-          <Button onClick={collect} disabled={!Object.values(shares).some((v) => ctx.toMinor(v) > 0)} data-testid="btn-family-collect">Collect (one receipt per child)</Button>
+          <Button onClick={collect} disabled={busy || !Object.values(shares).some((v) => ctx.toMinor(v) > 0)} data-testid="btn-family-collect">{busy ? "Saving…" : "Collect (one receipt per child)"}</Button>
           <p className="text-xs text-[var(--tinted-grey-500)]">{acct.note}</p>
         </Panel>
       )}

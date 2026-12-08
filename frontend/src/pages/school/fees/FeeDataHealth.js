@@ -45,8 +45,9 @@ function MapRow({ r, classes, yearId, onDone }) {
   const cls = classes.find((c) => c.id === cid);
   const save = async () => {
     try {
-      await api.post(`${F}/enrollment-mapping/${r.enrollment_id}`, { academic_year_id: yearId, class_id: cid, section_id: sec || null });
-      toast.success(`${r.student_name} mapped`); onDone();
+      const { data } = await api.post(`${F}/enrollment-mapping/${r.enrollment_id}`, { academic_year_id: yearId, class_id: cid, section_id: sec || null });
+      toast.success(data.structures_assigned.length ? `${r.student_name} mapped and added to ${data.structures_assigned.join(", ")}. Generate demands to bill them.`
+        : `${r.student_name} mapped. No fee structure is assigned to that class yet — assign one in Structures, then generate demands.`); onDone();
     } catch (e) { toast.error(formatApiError(e)); }
   };
   return (

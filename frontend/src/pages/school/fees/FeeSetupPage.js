@@ -314,7 +314,7 @@ export default function FeeSetupPage() {
       <PageHead title="Fee setup" sub="Fee heads, structures, transport and school rules. Issued demands are never edited by changes here." ctx={ctx} />
       {ctx.settings && !ctx.settings.currency && <div className="border-l-4 border-amber-500 bg-amber-50 p-3 text-sm" data-testid="fee-currency-missing">Choose your school's currency in Settings before issuing demands.</div>}
       <Tabs defaultValue="heads">
-        <TabsList>
+        <TabsList className="flex-wrap h-auto justify-start">
           <TabsTrigger value="settings" data-testid="tab-fee-settings">Settings</TabsTrigger>
           <TabsTrigger value="heads" data-testid="tab-fee-heads">Fee heads</TabsTrigger>
           <TabsTrigger value="structures" data-testid="tab-fee-structures">Structures</TabsTrigger>

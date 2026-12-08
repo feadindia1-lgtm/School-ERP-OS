@@ -160,9 +160,22 @@ async def map_enrollment(eid: str, payload: MapIn, request: Request, user: dict 
     new = {"class_id": cls["id"], "section_id": payload.section_id, "academic_year_id": yid}
     await db.student_enrollments.update_one({"_id": e["_id"]}, {"$set": {**new, "fee_mapping": {
         "by": user["id"], "by_name": user.get("full_name"), "at": F.now(), "previous": prev}}})
+    assigned = []
+    for st in await db.fee_structures.find({"tenant_id": tid, "academic_year_id": yid, "status": "active",
+                                            "$or": [{"class_ids": cls["id"]}, {"class_ids": {"$in": [None, []]}}]}).to_list(200):
+        sid_ = str(st["_id"])
+        if not await db.fee_assignments.find_one({"tenant_id": tid, "structure_id": sid_, "class_id": cls["id"], "status": "active"}, {"_id": 1}):
+            continue
+        res = await db.fee_assignments.update_one({"tenant_id": tid, "student_id": e["student_id"], "structure_id": sid_}, {"$setOnInsert": {
+            "tenant_id": tid, "student_id": e["student_id"], "structure_id": sid_, "enrollment_id": eid, "academic_year_id": yid,
+            "class_id": cls["id"], "section_id": payload.section_id, "status": "active", "source": "enrollment_mapping",
+            "created_at": F.now(), "created_by": user["id"]}}, upsert=True)
+        if res.upserted_id:
+            assigned.append(st["name"])
     await log_event(action="fees.enrollment.map", resource="student_enrollment", resource_id=eid, tenant_id=tid, actor=user, request=request,
-                    old_value=prev, new_value=new, metadata={"student_id": e["student_id"], "class_name": e.get("class_name"), "section": e.get("section")})
-    return {"enrollment_id": eid, **new, "issues_before": match.get("match_issues", [])}
+                    old_value=prev, new_value=new, metadata={"student_id": e["student_id"], "class_name": e.get("class_name"), "section": e.get("section"),
+                                                             "structures_assigned": assigned})
+    return {"enrollment_id": eid, **new, "issues_before": match.get("match_issues", []), "structures_assigned": assigned}
 
 
 # ---------------- printable fee bill ----------------
