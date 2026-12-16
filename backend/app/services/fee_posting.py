@@ -180,6 +180,10 @@ async def release(db, pid, key: str) -> None:
 
 
 async def _revert_refund(db, rid: str) -> None:
+    # gateway refunds were already approved and sent to the provider: go back to waiting for its confirmation
+    if (await db.fee_refunds.update_one({"_id": F.oid(rid), "status": "processing", "gateway": True},
+                                        {"$set": {"status": "gateway_pending"}, "$unset": {"plan": ""}})).matched_count:
+        return
     await db.fee_refunds.update_one({"_id": F.oid(rid), "status": "processing"}, {
         "$set": {"status": "requested"}, "$unset": {"approved_by": "", "approved_by_name": "", "decision_note": "", "plan": ""}})
 
@@ -238,6 +242,33 @@ async def run_payment_op(db, tid: str, pay: dict, on_conflict: str = "fail") -> 
         await finalize_refund(db, rid, plan)
     await flush_ledger(db, "fee_payments", pay["_id"])
     return await db.fee_payments.find_one({"_id": pay["_id"]})
+
+
+async def post_refund(db, tid: str, r: dict, actor: dict) -> bool:
+    """Post a refund in 'processing' state: release allocations/advance and debit the ledger. False if the payment is busy or changed."""
+    rid, key = str(r["_id"]), f"ref:{r['_id']}"
+    pay = await lock_payment(db, tid, F.oid(r["payment_id"]), "refund", key, actor)
+    if not pay or r["amount"] > pay["amount"] - pay.get("refunded_total", 0):
+        if pay:
+            await release(db, pay["_id"], key)
+        await _revert_refund(db, rid)
+        return False
+    from_adv = min(r["amount"], pay["unallocated"])
+    left, released, allocs = r["amount"] - from_adv, [], [dict(a) for a in pay["allocations"]]
+    for a in reversed(allocs):
+        if left <= 0: break
+        take = min(left, a["amount"])
+        if take <= 0: continue
+        a["amount"] -= take; left -= take
+        released.append({"demand_id": a["demand_id"], "amount": take, "fee_head_name": a["fee_head_name"], "period_label": a["period_label"]})
+    via = f"{r['method']} {r['provider_refund_id']}" if r.get("provider_refund_id") else r["method"]
+    plan = {"items": released, "amount": r["amount"], "from_advance": from_adv, "new_allocations": allocs, "refund_date": r["refund_date"],
+            "description": f"Refund from {r['receipt_no']} by {via}: {r['reason']}"}
+    await db.fee_refunds.update_one({"_id": r["_id"]}, {"$set": {"plan": plan}})
+    await set_plan(db, pay["_id"], key, plan)
+    fault("refund.after_plan")
+    await run_payment_op(db, tid, await db.fee_payments.find_one({"_id": pay["_id"]}))
+    return True
 
 
 async def finalize_refund(db, rid: str, plan: dict) -> None:

@@ -2,6 +2,7 @@
 import csv
 import io
 
+from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -15,6 +16,7 @@ from app.core.permissions import (
 )
 from app.services import fee_posting as P
 from app.services import fees as F
+from app.services import online_payments as OP
 from app.services.audit_service import log_event
 
 router = APIRouter(prefix="/school/fees", tags=["fees"])
@@ -358,10 +360,14 @@ async def request_refund(payload: RefundIn, request: Request, user: dict = Depen
         F.err(404, "not_found", "Payment not found")
     if pay["status"] != "recorded":
         F.err(409, "invalid_state", "Only recorded (not reversed) payments can be refunded")
-    if payload.method not in F.REFUND_METHODS:
+    online = pay.get("channel") == "online"
+    if online and payload.method != "gateway":
+        F.err(422, "invalid_method", "Online payments are refunded through the payment gateway that took them (method 'gateway')")
+    if not online and payload.method not in F.REFUND_METHODS:
         F.err(422, "invalid_method", f"Refund method must be one of {', '.join(F.REFUND_METHODS)}")
     F.parse_date(payload.refund_date)
-    pending = sum(r["amount"] for r in await db.fee_refunds.find({"tenant_id": tid, "payment_id": payload.payment_id, "status": "requested"}).to_list(100))
+    pending = sum(r["amount"] for r in await db.fee_refunds.find({"tenant_id": tid, "payment_id": payload.payment_id,
+                                                                   "status": {"$in": ["requested", "gateway_pending"]}}).to_list(100))
     available = pay["amount"] - pay.get("refunded_total", 0) - pending
     if payload.amount > available:
         dup = await _original(db.fee_refunds, tid, payload.idempotency_key, want, "refund request")
@@ -372,6 +378,9 @@ async def request_refund(payload: RefundIn, request: Request, user: dict = Depen
            "student_id": pay["student_id"], "academic_year_id": pay["academic_year_id"], "enrollment_id": pay["enrollment_id"],
            "receipt_no": pay["receipt_no"], "currency": pay["currency"], "status": "requested", "requested_by": user["id"],
            "requested_by_name": user.get("full_name"), "created_at": F.now()}
+    if online:
+        doc["_id"] = ObjectId()
+        doc.update({"gateway": True, "provider": pay["provider"], "gateway_key": f"ref_{doc['_id']}", "provider_refund_id": None, "provider_status": None})
     try:
         doc["_id"] = (await db.fee_refunds.insert_one(doc)).inserted_id
     except DuplicateKeyError:
@@ -411,30 +420,26 @@ async def decide_refund(rid: str, action: str, payload: DecisionIn, request: Req
         "processing_at": F.now()}})
     if not claim.modified_count:
         F.err(409, "invalid_state", "Already decided")
-    key = f"ref:{rid}"
-    pay = await P.lock_payment(db, tid, F.oid(r["payment_id"]), "refund", key, user)
-    if not pay or r["amount"] > pay["amount"] - pay.get("refunded_total", 0):
-        if pay:
-            await P.release(db, pay["_id"], key)
-        await P._revert_refund(db, rid)
+    r = await db.fee_refunds.find_one({"_id": r["_id"]})
+    if r.get("gateway"):
+        pay = await db.fee_payments.find_one({"_id": F.oid(r["payment_id"]), "tenant_id": tid})
+        others = sum(x["amount"] for x in await db.fee_refunds.find({"tenant_id": tid, "payment_id": r["payment_id"], "_id": {"$ne": r["_id"]},
+                                                                     "status": {"$in": ["gateway_pending", "processing"]}}).to_list(100))
+        if pay["status"] != "recorded" or r["amount"] > pay["amount"] - pay.get("refunded_total", 0) - others:
+            await db.fee_refunds.update_one({"_id": r["_id"], "status": "processing"}, {"$set": {"status": "requested"}, "$unset": {"approved_by": "", "approved_by_name": ""}})
+            F.err(409, "payment_changed", "This payment no longer has that much refundable. Nothing was sent to the gateway.")
+        out = await OP.start_refund(db, r, pay)
+        await log_event(action="fees.refund.approve", resource="fee_refund", resource_id=rid, tenant_id=tid, actor=user, request=request,
+                        new_value={"amount": r["amount"], "method": "gateway", "note": payload.note},
+                        metadata={"requested_by": r["requested_by"], "payment_id": r["payment_id"], "gateway_status": out["status"],
+                                  "provider_refund_id": out.get("provider_refund_id")})
+        return F.out(out)
+    if not await P.post_refund(db, tid, r, user):
         F.err(409, "payment_changed", "The payment was reversed, already refunded, or another change to it is still being saved. Try again.")
-    from_adv = min(r["amount"], pay["unallocated"])
-    left, released, allocs = r["amount"] - from_adv, [], [dict(a) for a in pay["allocations"]]
-    for a in reversed(allocs):
-        if left <= 0: break
-        take = min(left, a["amount"])
-        if take <= 0: continue
-        a["amount"] -= take; left -= take
-        released.append({"demand_id": a["demand_id"], "amount": take, "fee_head_name": a["fee_head_name"], "period_label": a["period_label"]})
-    plan = {"items": released, "amount": r["amount"], "from_advance": from_adv, "new_allocations": allocs, "refund_date": r["refund_date"],
-            "description": f"Refund from {r['receipt_no']} by {r['method']}: {r['reason']}"}
-    await db.fee_refunds.update_one({"_id": r["_id"]}, {"$set": {"plan": plan}})
-    await P.set_plan(db, pay["_id"], key, plan)
-    P.fault("refund.after_plan")
-    await P.run_payment_op(db, tid, await db.fee_payments.find_one({"_id": pay["_id"]}))
+    plan = (await db.fee_refunds.find_one({"_id": r["_id"]}))["plan"]
     await log_event(action="fees.refund.approve", resource="fee_refund", resource_id=rid, tenant_id=tid, actor=user, request=request,
                     new_value={"amount": r["amount"], "method": r["method"], "refund_date": r["refund_date"], "note": payload.note},
-                    metadata={"requested_by": r["requested_by"], "payment_id": r["payment_id"], "from_advance": from_adv, "released": released})
+                    metadata={"requested_by": r["requested_by"], "payment_id": r["payment_id"], "from_advance": plan["from_advance"], "released": plan["items"]})
     return F.out(await db.fee_refunds.find_one({"_id": r["_id"]}))
 
 

@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ActionDialog, F, NoAccess, PageHead, Panel, Pill, StudentPicker, downloadFile, newKey, todayLocal, useFeeContext } from "./feeShared";
+import { OnlinePaymentsPanel } from "./OnlinePayments";
 
 const KIND_OPTS = [["increase", "Increase (add charge)"], ["decrease", "Decrease"], ["waiver", "Waiver"]];
 
@@ -71,8 +72,8 @@ function StudentAccount({ ctx, sid }) {
     onSubmit: (v) => run(() => api.post(`${F}/adjustments`, { demand_id: d.id, kind: v.kind, amount: ctx.toMinor(v.amount), reason: v.reason, idempotency_key: key }), v.kind === "increase" ? "Charge added" : "Saved — applied now, or waiting for approval if above the school limit"),
   }));
   const refund = (p, key = newKey()) => setAction(({
-    title: `Refund from ${p.receipt_no}`, note: "A different person must approve the refund before it is recorded.",
-    fields: [{ key: "amount", label: "Amount", required: true }, { key: "method", label: "Refund method", type: "select", required: true, options: (ctx.settings?.refund_methods || []).map((m) => [m, m.replace("_", " ")]) },
+    title: `Refund from ${p.receipt_no}`, note: p.channel === "online" ? "Online payments are refunded back through the gateway. A different person must approve; the ledger changes only after the gateway confirms the refund." : "A different person must approve the refund before it is recorded.",
+    fields: [{ key: "amount", label: "Amount", required: true }, { key: "method", label: "Refund method", type: "select", required: true, initial: p.channel === "online" ? "gateway" : "", options: p.channel === "online" ? [["gateway", "Back to the original online payment"]] : (ctx.settings?.refund_methods || []).map((m) => [m, m.replace("_", " ")]) },
       { key: "refund_date", label: "Refund date", type: "date", initial: todayLocal(), required: true }, { key: "reference_no", label: "Reference no." }, { key: "reason", label: "Reason", required: true }],
     onSubmit: (v) => run(() => api.post(`${F}/refunds`, { payment_id: p.id, amount: ctx.toMinor(v.amount), method: v.method, reason: v.reason, refund_date: v.refund_date, reference_no: v.reference_no || null, idempotency_key: key }), "Refund requested"),
   }));
@@ -91,7 +92,7 @@ function StudentAccount({ ctx, sid }) {
   });
   const requests = [...acct.concessions.map((c) => ({ id: c.id, what: `${c.name} (${c.type === "percent" ? `${c.value}%` : ctx.fmt(c.value)})`, status: c.status, by: c.requested_by_name })),
     ...acct.adjustments.map((a) => ({ id: a.id, what: `${a.kind} ${ctx.fmt(a.amount)} on ${a.fee_head_name} ${a.period_label}`, status: a.status, by: a.requested_by_name, fail: a.failure })),
-    ...acct.refunds.map((r) => ({ id: r.id, what: `refund ${ctx.fmt(r.amount)} from ${r.receipt_no}`, status: r.status, by: r.requested_by_name }))];
+    ...acct.refunds.map((r) => ({ id: r.id, what: `refund ${ctx.fmt(r.amount)} from ${r.receipt_no}${r.gateway ? " via gateway" : ""}`, status: r.status, by: r.requested_by_name }))];
   return (
     <div className="space-y-6" data-testid="student-account">
       <ActionDialog action={action} onClose={() => setAction(null)} />
@@ -120,6 +121,7 @@ function StudentAccount({ ctx, sid }) {
         {acct.demands.length === 0 && <div className="text-xs text-[var(--tinted-grey-500)]">No demands issued for this year.</div>}
       </Panel>
       <PaymentForm ctx={ctx} acct={acct} alloc={alloc} onDone={load} />
+      <OnlinePaymentsPanel ctx={ctx} sid={sid} outstanding={acct.totals?.outstanding || 0} onDone={load} />
       <Panel title="Payments & receipts" testid="account-payments">
         {acct.payments.map((p) => (
           <div key={p.id} className="flex flex-wrap items-center justify-between gap-2 border-t py-2 text-xs" data-testid={`payment-row-${p.receipt_no}`}>
@@ -129,7 +131,7 @@ function StudentAccount({ ctx, sid }) {
               <Button size="sm" variant="ghost" onClick={() => downloadFile(`${F}/payments/${p.id}/receipt.pdf`, {}, `${p.receipt_no}.pdf`)} data-testid={`btn-receipt-${p.receipt_no}`}>Receipt</Button>
               {p.status === "recorded" && p.unallocated > 0 && <Button size="sm" variant="ghost" onClick={() => run(() => api.post(`${F}/payments/${p.id}/allocate`, { auto_allocate: true }), "Advance applied to dues").catch((e) => toast.error(formatApiError(e)))} data-testid={`btn-allocate-${p.receipt_no}`}>Use advance</Button>}
               {p.status === "recorded" && <Button size="sm" variant="ghost" onClick={() => refund(p)} data-testid={`btn-refund-${p.receipt_no}`}>Refund</Button>}
-              {p.status === "recorded" && !p.refunded_total && <Button size="sm" variant="ghost" onClick={() => reverse(p)} data-testid={`btn-reverse-${p.receipt_no}`}>Reverse</Button>}
+              {p.status === "recorded" && !p.refunded_total && p.channel !== "online" && <Button size="sm" variant="ghost" onClick={() => reverse(p)} data-testid={`btn-reverse-${p.receipt_no}`}>Reverse</Button>}
             </span>
           </div>
         ))}

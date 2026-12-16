@@ -38,7 +38,7 @@ export default function RegisterSchoolPage() {
     setBusy(false);
     if (!res.ok) return toast.error(res.error);
     toast.success("School onboarded");
-    navigate("/school");
+    navigate("/school/settings/payments?welcome=1");
   };
 
   return (

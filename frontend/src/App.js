@@ -50,6 +50,9 @@ import ReviewWorkbookPage from "@/pages/school/timetable/ReviewWorkbookPage";
 import FeeSetupPage from "@/pages/school/fees/FeeSetupPage";
 import FeeCollectPage from "@/pages/school/fees/FeeCollectPage";
 import FeeReportsPage from "@/pages/school/fees/FeeReportsPage";
+import PaymentSettingsPage from "@/pages/school/PaymentSettingsPage";
+import PayPage from "@/pages/PayPage";
+import PlatformPaymentsPage from "@/pages/platform/PlatformPaymentsPage";
 import { FeeBillingPage, FeeApprovalsPage } from "@/pages/school/fees/FeeBillingPages";
 import FollowupsPage from "@/pages/school/FollowupsPage";
 import AdmissionFormConfigPage from "@/pages/school/AdmissionFormConfigPage";
@@ -74,6 +77,7 @@ export default function App() {
             <Route path="/login" element={<LoginPage />} />
             <Route path="/register" element={<RegisterSchoolPage />} />
             <Route path="/apply/t/:token" element={<ApplicantPortalPage />} />
+            <Route path="/pay/:token" element={<PayPage />} />
             <Route path="/apply/:slug" element={<PublicApplyPage />} />
 
             <Route
@@ -86,6 +90,7 @@ export default function App() {
               <Route path="schools/:id" element={<PlatformSchoolDetailPage />} />
               <Route path="alerts" element={<PlatformAlertsPage />} />
               <Route path="audit" element={<PlatformAuditPage />} />
+              <Route path="payments" element={<PlatformPaymentsPage />} />
             </Route>
 
             <Route
@@ -144,6 +149,7 @@ export default function App() {
               <Route path="fees/collect" element={<FeeCollectPage />} />
               <Route path="fees/approvals" element={<FeeApprovalsPage />} />
               <Route path="fees/reports" element={<FeeReportsPage />} />
+              <Route path="settings/payments" element={<PaymentSettingsPage />} />
             </Route>
 
             <Route path="*" element={<Navigate to="/" replace />} />

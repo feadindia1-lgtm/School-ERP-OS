@@ -398,7 +398,9 @@ async def reverse_payment(pid: str, payload: ReverseIn, request: Request, user: 
     pay = await _payment(db, tid, pid)
     if pay["status"] != "recorded":
         F.err(409, "invalid_state", "Only recorded payments can be reversed")
-    if await db.fee_refunds.count_documents({"tenant_id": tid, "payment_id": pid, "status": {"$in": ["requested", "approved"]}}):
+    if pay.get("channel") == "online":
+        F.err(409, "online_payment", "Online payments were confirmed by the gateway and cannot be reversed; use a gateway refund instead")
+    if await db.fee_refunds.count_documents({"tenant_id": tid, "payment_id": pid, "status": {"$in": ["requested", "approved", "processing", "gateway_pending"]}}):
         F.err(409, "has_refunds", "This payment has refunds; it cannot also be reversed")
     key = f"rev:{pid}"
     pay = await P.lock_payment(db, tid, pay["_id"], "reverse", key, user, guard={"refunded_total": 0})
@@ -429,7 +431,8 @@ async def receipt_pdf(pid: str, user: dict = Depends(require_permission(P_FEES_V
     doc = SimpleDocTemplate(buf, pagesize=A5, leftMargin=28, rightMargin=28, topMargin=28, bottomMargin=28, title=f"Receipt {pay['receipt_no']}")
     story = [Paragraph(f"<b>{tenant.get('name', 'School')}</b>", ss["Title"]),
              Paragraph(f"FEE RECEIPT \u2014 <b>{pay['receipt_no']}</b>" + (" &nbsp; <font color='red'><b>REVERSED</b></font>" if pay["status"] == "reversed" else ""), ss["Heading3"])]
-    labels = {"upi": "UPI", "card_pos": "Card (POS)", "demand_draft": "Demand draft", "bank_transfer": "Bank transfer"}
+    labels = {"upi": "UPI", "card_pos": "Card (POS)", "demand_draft": "Demand draft", "bank_transfer": "Bank transfer",
+              "online": f"Online ({str(pay.get('provider') or '').title()})"}
     info = [["Student", f"{pay['student_name']} ({pay.get('admission_number') or '-'})"], ["Class", f"{pay.get('class_name') or '-'} {pay.get('section_name') or ''}"],
             ["Payment date", pay["payment_date"]], ["Method", labels.get(pay["method"], pay["method"].title()) + (f" \u2014 ref {pay['reference_no']}" if pay.get("reference_no") else "")],
             ["Paid by", pay.get("payer_name") or "-"], ["Collected by", pay.get("collected_by_name") or "-"]]
@@ -446,7 +449,8 @@ async def receipt_pdf(pid: str, user: dict = Depends(require_permission(P_FEES_V
         ("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold")])))
     if pay["status"] == "reversed":
         story += [Spacer(1, 8), Paragraph(f"Reversed on {pay['reversed_at'].date().isoformat()}: {pay.get('reversal_reason')}", ss["BodyText"])]
-    story += [Spacer(1, 14), Paragraph("Offline payment recorded by the school. This is a computer-generated receipt.", ss["Italic"])]
+    how = ("Online payment confirmed by the payment gateway" if pay.get("channel") == "online" else "Offline payment recorded by the school")
+    story += [Spacer(1, 14), Paragraph(f"{how}. This is a computer-generated receipt.", ss["Italic"])]
     doc.build(story)
     return StreamingResponse(io.BytesIO(buf.getvalue()), media_type="application/pdf",
                              headers={"Content-Disposition": f'attachment; filename="{pay["receipt_no"]}.pdf"'})

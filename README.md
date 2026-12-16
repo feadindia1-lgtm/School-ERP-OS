@@ -191,6 +191,75 @@ set directly*, it applies at once. Exceptions can be revoked; every step is in t
 only; it does not change concessions already approved.
 
 
+## Online fee payments (Razorpay)
+
+Online payments extend the fee module; they do not create a second ledger. A gateway payment becomes an ordinary fee
+payment (`channel: online`, method `online`) posted through the same posting service as offline payments: one payment,
+one receipt from the school's receipt series, one ledger credit, linked to the student, demands, academic year,
+payment order and the merchant account that processed it.
+
+**Funds flow (bring your own merchant account).** Each school connects its *own* Razorpay account; every API call uses
+that school's keys and Razorpay settles to that school's bank account. School OS never receives, holds, pools or splits
+fee money (no Route/Transfers). Razorpay documents this per-merchant key model; if School OS itself onboards schools
+or manages payments on their behalf commercially, get Razorpay's written Partner/Aggregator approval first.
+
+### Setup (per school)
+1. Platform: `PAYMENT_CREDENTIALS_KEY` must be set in the backend environment (Fernet key; comma-separate several to
+   rotate, newest first). Generate one with
+   `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. In production, keep it
+   in the deployment's secret store, not in source control. Live mode stays off unless `PAYMENTS_LIVE_ENABLED=true`.
+2. Platform console → Payment providers: only providers with a tested adapter are listed (Razorpay); a disabled
+   provider blocks new payment links but keeps refunds and reconciliation working.
+3. School owner/admin → Settings → Payments (also offered right after registration):
+   - Razorpay Dashboard in **Test Mode** → Account & Settings → API Keys → Generate key. Paste the key id
+     (`rzp_test_…`), key secret, and a webhook secret of 16+ random characters. **Save & test connection** must pass.
+   - Razorpay Dashboard → Webhooks: add the URL shown on the page
+     (`<backend>/api/v1/payments/webhooks/razorpay/<school id>`), the same webhook secret, and the events
+     `payment.authorized, payment.captured, payment.failed, order.paid, refund.processed, refund.failed`.
+   - Switch on **Accept online payments**; optionally allow part payments and set link validity (1–168 h, default 48).
+4. Live: generate Live keys in the school's own activated account, choose Live, confirm activation, add the Live
+   webhook. Never use production credentials while developing; development and tests use sandbox keys or mocks.
+
+Secrets are encrypted at rest, shown only as `••••1234`, never sent to the browser, and never logged. Card numbers, CVV
+and UPI details are entered only in Razorpay Checkout. Changing or rotating credentials creates a new account version
+used for new orders only; older payments keep their account for refunds and reconciliation (if that key was
+regenerated, the school's current account of the same mode is used).
+
+### Flow and status lifecycle
+Staff (fees.collect) open a student in Collect & accounts → **New payment link**. The server prices the order from the
+student's open demands in the school currency (INR for Razorpay); the browser can't set the amount, currency, school or
+status. Part payments are allowed only when the school enables them; they fill the oldest demands first. Advances are
+not taken online. Only one open order may cover a demand.
+
+`created → pending (checkout opened/authorised) → succeeded | failed (retryable) | cancelled | expired`,
+`succeeded → partially_refunded → refunded`. Out-of-order events can never move an order backwards. A capture that
+arrives after a link was cancelled or expired is still posted (the money was taken), and is flagged "late capture".
+
+The family's browser return (`/pay/<token>`) is informational: its signature is verified and then the server asks
+Razorpay for the payment status before posting. Otherwise payment is confirmed only by a webhook whose
+`X-Razorpay-Signature` (HMAC-SHA256 of the raw body) verifies against one of the school's webhook secrets. Each
+`X-Razorpay-Event-Id` is processed once (unique per school); a failed processing attempt returns HTTP 500 so Razorpay
+retries. Failed, abandoned, cancelled and expired orders create no payment, receipt or ledger credit.
+
+### Refunds
+Refunds of online payments use the existing request → different-person approval flow with method `gateway`. On
+approval the refund is sent to Razorpay with `X-Refund-Idempotency` (`gateway_pending`); the ledger debit and receipt
+update happen only when Razorpay confirms (`refund.processed` webhook or reconciliation), then the refund is
+`approved`. A provider failure becomes `gateway_failed` with nothing posted. Pending gateway refunds count against the
+refundable amount. Online payments cannot be reversed (use a refund).
+
+### Reconciliation
+Settings → Payments → **Check only** (dry run) or **Reconcile & repair**. It checks open orders, recently
+closed/paid orders and pending gateway refunds against Razorpay: posts captured payments that never arrived by
+webhook, finishes interrupted postings, captures authorised payments, expires stale links, completes or fails gateway
+refunds, and reports mismatches (wrong amount/currency, payment differs from receipt, authorised after close) without
+changing them. Every step is idempotent. Staff can also press **Check status** on one order.
+
+**Limitations:** Razorpay is the only adapter; INR only; reconciliation runs on demand (no schedule); Checkout needs
+the family's browser to load `checkout.razorpay.com`; no parent login (families pay through the shared link); automated
+tests use a mocked Razorpay API, so a real sandbox run still has to be done with the school's own test keys.
+
+
 ## Tests
 
 `backend/tests/test_tt_review_workbook.py` runs the app in-process against a throw-away database
@@ -203,6 +272,7 @@ cd backend && python -m pytest tests/test_tt_half_day.py -q
 cd backend && python -m pytest tests/test_fees.py -q
 cd backend && python -m pytest tests/test_fees_integrity.py -q
 cd backend && python -m pytest tests/test_fees_midsession.py -q
+cd backend && python -m pytest tests/test_payments.py -q
 ```
 
 Run the two fee suites as separate commands (each pins its own throw-away database).

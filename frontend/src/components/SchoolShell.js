@@ -162,6 +162,7 @@ export default function SchoolShell() {
                 <SidebarLink to="/school/users" icon={Users} label="Users" testid="sch-nav-users" />
                 <SidebarLink to="/school/rbac" icon={ShieldCheck} label="Roles" testid="sch-nav-rbac" />
                 <SidebarLink to="/school/audit" icon={ClockCounterClockwise} label="Audit log" testid="sch-nav-audit" />
+                {can("payments.configure") && <SidebarLink to="/school/settings/payments" icon={Coins} label="Settings → Payments" testid="sch-nav-payment-settings" />}
               </div>
             </div>
           </nav>

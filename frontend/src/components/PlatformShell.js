@@ -1,6 +1,6 @@
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import {
-  ChartLineUp, Buildings, Bell, ClockCounterClockwise, SignOut, User as UserIcon, House,
+  ChartLineUp, Buildings, Bell, ClockCounterClockwise, SignOut, User as UserIcon, House, CreditCard,
 } from "@phosphor-icons/react";
 import { useAuth } from "@/context/AuthContext";
 import ImpersonationBanner from "@/components/ImpersonationBanner";
@@ -9,6 +9,7 @@ const NAV = [
   { to: "/platform", icon: ChartLineUp, label: "Dashboard", testid: "nav-dashboard", end: true },
   { to: "/platform/schools", icon: Buildings, label: "Schools", testid: "nav-schools" },
   { to: "/platform/alerts", icon: Bell, label: "Alerts", testid: "nav-alerts" },
+  { to: "/platform/payments", icon: CreditCard, label: "Payment providers", testid: "nav-payment-providers" },
   { to: "/platform/audit", icon: ClockCounterClockwise, label: "Audit log", testid: "nav-audit" },
 ];
 
