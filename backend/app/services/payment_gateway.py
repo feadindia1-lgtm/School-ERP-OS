@@ -98,6 +98,10 @@ class RazorpayAdapter:
         b = await self._call(creds, "POST", "/orders", json={"amount": amount, "currency": currency, "receipt": receipt[:40], "notes": notes})
         return {"id": b["id"], "amount": b.get("amount"), "currency": b.get("currency")}
 
+    async def orders_by_receipt(self, creds: dict, receipt: str) -> list[dict]:
+        b = await self._call(creds, "GET", "/orders", params={"receipt": receipt[:40]})
+        return [{"id": o["id"], "amount": o.get("amount"), "currency": o.get("currency")} for o in b.get("items") or [] if o.get("receipt") == receipt[:40]]
+
     async def order_payments(self, creds: dict, provider_order_id: str) -> list[dict]:
         b = await self._call(creds, "GET", f"/orders/{provider_order_id}/payments")
         return [_payment(p) for p in b.get("items") or []]

@@ -8,6 +8,7 @@ import asyncio
 import secrets
 from datetime import timedelta
 
+from bson import ObjectId
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
@@ -29,6 +30,10 @@ TRANSITIONS = {
 }
 ACTIVE = ["created", "pending", "failed"]
 PAID = ["succeeded", "partially_refunded", "refunded"]
+CLOSED = ["cancelled", "expired"]
+LOCK_STALE = timedelta(seconds=30)
+EXPIRY_GRACE = timedelta(minutes=15)
+FINAL_CHECK_AFTER = timedelta(days=7)
 DEFAULT_SETTINGS = {"enabled": False, "allow_partial": False, "link_validity_hours": 48, "active_account_id": None, "live_confirmed": False}
 
 
@@ -91,10 +96,81 @@ async def transition(db, order: dict, to: str, *, reason: str, by: dict | None =
         hist = {"from": cur["status"], "to": to, "at": F.now(), "reason": reason, "by": (by or SYSTEM)["id"], "by_name": (by or SYSTEM).get("full_name")}
         res = await db.payment_orders.find_one_and_update(
             {"_id": cur["_id"], "status": cur["status"]},
-            {"$set": {"status": to, "updated_at": F.now(), **(extra or {})}, "$push": {"history": hist}}, return_document=ReturnDocument.AFTER)
+            {"$set": {"status": to, "updated_at": F.now(), **({"closed_at": F.now()} if to in CLOSED else {}), **(extra or {})}, "$push": {"history": hist}},
+            return_document=ReturnDocument.AFTER)
         if res:
+            if to in CLOSED or to == "succeeded":
+                await release_demands(db, res)
             return res
     return None
+
+
+# ---------------- demand reservation (one active payment link per demand) ----------------
+class _Held(Exception):
+    def __init__(self, holder: dict | None):
+        self.holder = holder
+
+
+async def release_demands(db, order: dict) -> None:
+    await db.payment_demand_locks.delete_many({"tenant_id": order["tenant_id"], "order_id": str(order["_id"])})
+
+
+def _lock_free(lock: dict, holder: dict | None) -> bool:
+    if holder is None:  # the holder crashed between reserving and saving its order
+        return _aware(lock["at"]) <= F.now() - LOCK_STALE
+    return holder["status"] not in ACTIVE or _aware(holder["expires_at"]) + EXPIRY_GRACE <= F.now()
+
+
+async def _take(db, tid: str, demand_id: str, oid: str) -> None:
+    """Atomically reserve one demand for order oid, or raise _Held with the order that holds it."""
+    for _ in range(3):
+        try:
+            await db.payment_demand_locks.insert_one({"tenant_id": tid, "demand_id": demand_id, "order_id": oid, "at": F.now()})
+            return
+        except DuplicateKeyError:
+            lock = await db.payment_demand_locks.find_one({"tenant_id": tid, "demand_id": demand_id})
+            if not lock:
+                continue
+            holder = None
+            for _ in range(10):  # a concurrent request may be about to save its order
+                holder = await db.payment_orders.find_one({"_id": F.oid(lock["order_id"]), "tenant_id": tid})
+                if holder or _aware(lock["at"]) <= F.now() - LOCK_STALE:
+                    break
+                await asyncio.sleep(0.1)
+            if not _lock_free(lock, holder):
+                raise _Held(holder)
+            if (await db.payment_demand_locks.update_one({"_id": lock["_id"], "order_id": lock["order_id"]},
+                                                          {"$set": {"order_id": oid, "at": F.now()}})).modified_count:
+                return
+    raise _Held(None)
+
+
+async def reserve_demands(db, tid: str, oid: str, demand_ids: list[str]) -> None:
+    try:
+        for d in demand_ids:
+            await _take(db, tid, d, oid)
+    except _Held:
+        await db.payment_demand_locks.delete_many({"tenant_id": tid, "order_id": oid})
+        raise
+
+
+async def _adopt(db, order: dict, found: list[dict]) -> dict | None:
+    ok = [x for x in found if x["amount"] == order["amount"] and x["currency"] == order["currency"]]
+    for extra in ok[1:] + [x for x in found if x not in ok]:
+        await _mismatch(db, order, f"orphan_provider_order:{extra['id']}", {"provider_order_id": extra["id"], "amount": extra["amount"]})
+    if not ok:
+        return None
+    return await db.payment_orders.find_one_and_update({"_id": order["_id"], "provider_order_id": None}, {"$set": {
+        "provider_order_id": ok[0]["id"], "creating_at": None, "last_error": None, "recovered_provider_order": True}}, return_document=ReturnDocument.AFTER)
+
+
+async def recover_provider_order(db, order: dict) -> dict:
+    """An earlier attempt may have created the provider order and crashed before saving its id: find it by receipt."""
+    if order.get("provider_order_id") or not order.get("provider_create_attempts"):
+        return order
+    a = G.adapter(order["provider"])
+    found = await with_creds(db, order["tenant_id"], order["account_id"], lambda c: a.orders_by_receipt(c, str(order["_id"])))
+    return (found and await _adopt(db, order, found)) or await db.payment_orders.find_one({"_id": order["_id"]})
 
 
 async def ensure_provider_order(db, order: dict) -> dict:
@@ -102,7 +178,7 @@ async def ensure_provider_order(db, order: dict) -> dict:
         return order
     claim = await db.payment_orders.find_one_and_update(
         {"_id": order["_id"], "provider_order_id": None, "$or": [{"creating_at": None}, {"creating_at": {"$lte": F.now() - timedelta(seconds=30)}}]},
-        {"$set": {"creating_at": F.now()}}, return_document=ReturnDocument.AFTER)
+        {"$set": {"creating_at": F.now()}, "$inc": {"provider_create_attempts": 1}}, return_document=ReturnDocument.AFTER)
     if not claim:
         for _ in range(25):
             await asyncio.sleep(0.2)
@@ -110,10 +186,19 @@ async def ensure_provider_order(db, order: dict) -> dict:
             if cur.get("provider_order_id"):
                 return cur
         F.err(409, "order_busy", "This payment order is still being set up. Try again in a moment.")
-    acct = await account(db, order["tenant_id"], order["account_id"])
+    a = G.adapter(order["provider"])
+    tid, aid = order["tenant_id"], order["account_id"]
     try:
-        res = await G.adapter(order["provider"]).create_order(G.creds(acct), amount=order["amount"], currency=order["currency"], receipt=str(order["_id"]),
-                                                              notes={"tenant_id": order["tenant_id"], "order_id": str(order["_id"]), "student_id": order["student_id"]})
+        if claim["provider_create_attempts"] > 1:
+            found = await with_creds(db, tid, aid, lambda c: a.orders_by_receipt(c, str(order["_id"])))
+            if found:
+                adopted = await _adopt(db, claim, found)
+                if adopted:
+                    return adopted
+                F.err(409, "provider_order_mismatch", "The gateway holds an order for this link with a different amount; check reconciliation")
+        res = await with_creds(db, tid, aid, lambda c: a.create_order(c, amount=order["amount"], currency=order["currency"], receipt=str(order["_id"]),
+                                                                     notes={"tenant_id": tid, "order_id": str(order["_id"]), "student_id": order["student_id"]}))
+        P.fault("gateway.after_provider_order")
     except G.ProviderError as e:
         await db.payment_orders.update_one({"_id": order["_id"]}, {"$set": {"creating_at": None, "last_error": e.message}})
         F.err(502 if e.kind == "unavailable" else 409, f"provider_{e.kind}", e.message)
@@ -166,14 +251,6 @@ async def create_order(db, user: dict, *, student_id: str, academic_year_id: str
     if pay_amount < a.min_amount:
         F.err(422, "below_minimum", f"The minimum online payment is {F.money(a.min_amount, fs['currency'])}")
     ids = [str(d["_id"]) for d in open_ds]
-    busy = await db.payment_orders.find_one({"tenant_id": tid, "status": {"$in": ACTIVE}, "plan.demand_id": {"$in": ids},
-                                             "expires_at": {"$gt": F.now()}})
-    if busy and busy["idempotency_key"] == idempotency_key:
-        return await create_order(db, user, student_id=student_id, academic_year_id=academic_year_id, demand_ids=demand_ids, amount=amount,
-                                  idempotency_key=idempotency_key, request=request)
-    if busy:
-        F.err(409, "active_order_exists", "An open online payment order already covers some of these demands. Cancel it or let it expire first.",
-              order_id=str(busy["_id"]))
     plan, left = [], pay_amount
     for d in open_ds:
         take = min(left, d["outstanding"])
@@ -190,11 +267,20 @@ async def create_order(db, user: dict, *, student_id: str, academic_year_id: str
            "provider_payment_id": None, "payment_id": None, "receipt_no": None, "refunded_amount": 0, "pay_token": secrets.token_urlsafe(24),
            "expires_at": F.now() + timedelta(hours=ps["link_validity_hours"]), "idempotency_key": idempotency_key, "request": want,
            "created_by": user["id"], "created_by_name": user.get("full_name"), "created_at": F.now(), "updated_at": F.now(), "creating_at": None}
+    again = dict(student_id=student_id, academic_year_id=academic_year_id, demand_ids=demand_ids, amount=amount, idempotency_key=idempotency_key, request=request)
+    doc["_id"] = ObjectId()
     try:
-        doc["_id"] = (await db.payment_orders.insert_one(doc)).inserted_id
+        await reserve_demands(db, tid, str(doc["_id"]), [a["demand_id"] for a in plan])
+    except _Held as h:
+        if h.holder and h.holder.get("idempotency_key") == idempotency_key:
+            return await create_order(db, user, **again)
+        F.err(409, "active_order_exists", "An open online payment order already covers some of these demands. Cancel it or let it expire first.",
+              order_id=h.holder and str(h.holder["_id"]))
+    try:
+        await db.payment_orders.insert_one(doc)
     except DuplicateKeyError:
-        return await create_order(db, user, student_id=student_id, academic_year_id=academic_year_id, demand_ids=demand_ids, amount=amount,
-                                  idempotency_key=idempotency_key, request=request)
+        await release_demands(db, doc)
+        return await create_order(db, user, **again)
     await log_event(action="fees.online_order.create", resource="payment_order", resource_id=str(doc["_id"]), tenant_id=tid, actor=user, request=request,
                     new_value={"amount": pay_amount, "currency": doc["currency"], "demands": ids, "provider": doc["provider"], "mode": doc["mode"]},
                     metadata={"student_id": student_id})
@@ -273,9 +359,16 @@ async def check_order(db, order: dict, apply: bool = True) -> tuple[dict, str]:
             return order, "none"
         return (await post(db, order) if apply else order), "post_payment"
     if not order.get("provider_order_id"):
-        if expired and order["status"] in ACTIVE:
-            return (await transition(db, order, "expired", reason="expired before checkout was set up") if apply else order), "expire"
-        return order, "none"
+        if order.get("provider_create_attempts") and not (order.get("creating_at") and _aware(order["creating_at"]) > F.now() - LOCK_STALE):
+            if not apply:
+                return order, "recover_provider_order"
+            order = await recover_provider_order(db, order)
+        if not order.get("provider_order_id"):
+            if expired and order["status"] in ACTIVE:
+                return (await transition(db, order, "expired", reason="expired before checkout was set up") if apply else order), "expire"
+            return order, "none"
+        if apply:
+            return (await check_order(db, order))[0], "recovered_provider_order"
     tid, aid = order["tenant_id"], order["account_id"]
     a = G.adapter(order["provider"])
     pays = await with_creds(db, tid, aid, lambda c: a.order_payments(c, order["provider_order_id"]))
@@ -305,7 +398,14 @@ async def check_order(db, order: dict, apply: bool = True) -> tuple[dict, str]:
         return order, "fail"
     if expired and order["status"] in ACTIVE:
         return (await transition(db, order, "expired", reason="payment window ended without a captured payment") if apply else order), "expire"
+    closed = _aware(order.get("closed_at") or order["updated_at"])
+    if apply and order["status"] in CLOSED and not pays_open(pays) and closed <= F.now() - FINAL_CHECK_AFTER:
+        await db.payment_orders.update_one({"_id": order["_id"]}, {"$set": {"final_checked_at": F.now()}})
     return order, "none"
+
+
+def pays_open(pays: list[dict]) -> bool:
+    return any(p["status"] in ("captured", "authorized", "pending") for p in pays)
 
 
 async def cancel(db, order: dict, user: dict, reason: str) -> dict:
@@ -325,55 +425,75 @@ async def cancel(db, order: dict, user: dict, reason: str) -> dict:
 
 
 # ---------------- webhooks ----------------
+async def _bound_account(db, tid: str, provider: str, ev: dict) -> tuple[dict | None, dict | None, dict | None]:
+    """The saved account that owns the event's order or refund (untrusted ids are only used to look it up)."""
+    order = ref = None
+    if (ev["type"] or "").startswith("refund."):
+        r = ev["refund"] or {}
+        ors = [{"provider_refund_id": r["id"]}] if r.get("id") else []
+        ors += [{"gateway_key": r["receipt"]}] if r.get("receipt") else []
+        ref = ors and await db.fee_refunds.find_one({"tenant_id": tid, "gateway": True, "$or": ors})
+        pay = ref and await db.fee_payments.find_one({"_id": F.oid(ref["payment_id"]), "tenant_id": tid})
+        aid = pay and pay.get("account_id")
+    else:
+        order = ev["provider_order_id"] and await db.payment_orders.find_one({"tenant_id": tid, "provider": provider, "provider_order_id": ev["provider_order_id"]})
+        aid = order and order["account_id"]
+    return (await account(db, tid, aid) if aid else None), order, ref
+
+
+async def _secret_lineage(db, acct: dict) -> list[dict]:
+    """The order's own account plus later versions that only rotated secrets of the same key id (same merchant key)."""
+    later = await db.payment_accounts.find({"tenant_id": acct["tenant_id"], "provider": acct["provider"], "mode": acct["mode"], "key_id": acct["key_id"],
+                                            "version": {"$gt": acct["version"]}}).sort("version", -1).to_list(20)
+    return [acct, *later]
+
+
 async def handle_webhook(db, tid: str, provider: str, raw: bytes, headers) -> tuple[int, dict]:
     a = G.adapter(provider)
-    accts = await db.payment_accounts.find({"tenant_id": tid, "provider": provider}).sort("created_at", -1).to_list(50)
-    matched = next((x for x in accts if a.verify_webhook(raw, headers, G.decrypt(x["webhook_secret_enc"]))), None)
-    if not matched:
-        await log_event(action="payments.webhook.rejected", resource="payment_webhook", resource_id=provider, tenant_id=tid, actor=None,
-                        metadata={"reason": "invalid_signature", "event_id": headers.get("x-razorpay-event-id")})
-        return 400, {"ok": False, "error": "invalid_signature"}
     try:
         ev = a.parse_webhook(raw, headers)
-    except ValueError:
+    except (ValueError, AttributeError, TypeError):
         return 400, {"ok": False, "error": "invalid_payload"}
+    bound, order, ref = await _bound_account(db, tid, provider, ev)
+    cands = await _secret_lineage(db, bound) if bound else \
+        await db.payment_accounts.find({"tenant_id": tid, "provider": provider}).sort("created_at", -1).to_list(50)
+    matched = next((x for x in cands if a.verify_webhook(raw, headers, G.decrypt(x["webhook_secret_enc"]))), None)
+    if not matched:
+        await log_event(action="payments.webhook.rejected", resource="payment_webhook", resource_id=provider, tenant_id=tid, actor=None,
+                        metadata={"reason": "invalid_signature", "event_id": headers.get("x-razorpay-event-id"),
+                                  "bound_account_id": bound and str(bound["_id"])})
+        return 400, {"ok": False, "error": "invalid_signature"}
     if not ev["event_id"]:
         return 400, {"ok": False, "error": "missing_event_id"}
-    rec = {"tenant_id": tid, "provider": provider, "event_id": ev["event_id"], "type": ev["type"], "account_id": str(matched["_id"]),
+    aid = str((bound or matched)["_id"])
+    key = {"tenant_id": tid, "account_id": aid, "event_id": ev["event_id"]}
+    rec = {**key, "provider": provider, "type": ev["type"], "signed_by_account_id": str(matched["_id"]), "bound": bool(bound),
            "provider_order_id": ev["provider_order_id"], "provider_payment_id": (ev["payment"] or {}).get("id"),
            "provider_refund_id": (ev["refund"] or {}).get("id"), "status": "processing", "received_at": F.now(), "claimed_at": F.now(), "deliveries": 1}
     try:
         await db.payment_webhook_events.insert_one(rec)
     except DuplicateKeyError:
         claimed = await db.payment_webhook_events.find_one_and_update(
-            {"tenant_id": tid, "provider": provider, "event_id": ev["event_id"],
-             "$or": [{"status": "failed"}, {"status": "processing", "claimed_at": {"$lte": F.now() - timedelta(seconds=60)}}]},
+            {**key, "$or": [{"status": "failed"}, {"status": "processing", "claimed_at": {"$lte": F.now() - timedelta(seconds=60)}}]},
             {"$set": {"status": "processing", "claimed_at": F.now()}, "$inc": {"deliveries": 1}})
         if not claimed:
-            await db.payment_webhook_events.update_one({"tenant_id": tid, "provider": provider, "event_id": ev["event_id"]}, {"$inc": {"deliveries": 1}})
+            await db.payment_webhook_events.update_one(key, {"$inc": {"deliveries": 1}})
             return 200, {"ok": True, "duplicate": True}
     try:
-        result = await _apply_event(db, tid, ev)
+        result = await _apply_event(db, ev, order, ref) if bound else ("unknown_refund" if (ev["type"] or "").startswith("refund.") else "unknown_order")
     except Exception as e:  # recorded, and the provider retries the delivery
-        await db.payment_webhook_events.update_one({"tenant_id": tid, "provider": provider, "event_id": ev["event_id"]},
-                                                   {"$set": {"status": "failed", "error": type(e).__name__}})
+        await db.payment_webhook_events.update_one(key, {"$set": {"status": "failed", "error": type(e).__name__}})
         return 500, {"ok": False, "error": "processing_failed"}
-    await db.payment_webhook_events.update_one({"tenant_id": tid, "provider": provider, "event_id": ev["event_id"]},
-                                               {"$set": {"status": "processed", "result": result, "processed_at": F.now()}})
+    await db.payment_webhook_events.update_one(key, {"$set": {"status": "processed", "result": result, "processed_at": F.now()}})
     return 200, {"ok": True, "result": result}
 
 
-async def _apply_event(db, tid: str, ev: dict) -> str:
+async def _apply_event(db, ev: dict, order: dict | None, ref: dict | None) -> str:
     t = ev["type"] or ""
-    if t.startswith("refund."):
-        r = ev["refund"] or {}
-        ref = await db.fee_refunds.find_one({"tenant_id": tid, "gateway": True, "$or": [{"provider_refund_id": r.get("id")}, {"gateway_key": r.get("receipt")}]})
-        if not ref:
-            return "unknown_refund"
-        return await apply_refund_status(db, ref, r)
-    order = ev["provider_order_id"] and await db.payment_orders.find_one({"tenant_id": tid, "provider_order_id": ev["provider_order_id"]})
+    if ref:
+        return await apply_refund_status(db, ref, ev["refund"])
     if not order:
-        return "unknown_order"
+        return "ignored"
     p = ev["payment"]
     if t in ("payment.captured", "order.paid") and p and p["status"] == "captured":
         o = await settle(db, order, p, "webhook")
@@ -402,11 +522,28 @@ async def start_refund(db, r: dict, pay: dict) -> dict:
                 "status": "gateway_failed", "provider_status": "rejected", "last_error": e.message}})
         return await db.fee_refunds.find_one({"_id": r["_id"]})
     await db.fee_refunds.update_one({"_id": r["_id"], "status": {"$in": ["processing", "gateway_pending"]}}, {"$set": {
-        "status": "gateway_pending", "provider_refund_id": res["id"], "provider_status": res["status"], "gateway_requested_at": F.now(), "last_error": None}})
+        "status": "gateway_pending", "provider_status": res["status"], "gateway_requested_at": F.now(), "last_error": None}})
     return await apply_refund_status(db, await db.fee_refunds.find_one({"_id": r["_id"]}), res) and await db.fee_refunds.find_one({"_id": r["_id"]})
 
 
+async def _refund_mismatch(db, r: dict, res: dict) -> str | None:
+    """Provider refund must be for this refund's payment, amount and (once known) refund id; otherwise never post it."""
+    pay = await db.fee_payments.find_one({"_id": F.oid(r["payment_id"]), "tenant_id": r["tenant_id"]})
+    kind = ("payment" if res.get("payment_id") != pay.get("provider_payment_id") else
+            "amount" if res.get("amount") != r["amount"] else
+            "refund_id" if r.get("provider_refund_id") and res.get("id") != r["provider_refund_id"] else None)
+    if kind:
+        u = await db.fee_refunds.update_one({"_id": r["_id"], "mismatches.kind": {"$ne": kind}}, {"$push": {"mismatches": {
+            "kind": kind, "at": F.now(), "provider_refund_id": res.get("id"), "provider_payment_id": res.get("payment_id"), "amount": res.get("amount")}}})
+        if u.modified_count:
+            await log_event(action="fees.refund.gateway_mismatch", resource="fee_refund", resource_id=str(r["_id"]), tenant_id=r["tenant_id"], actor=SYSTEM,
+                            metadata={"kind": kind, "provider_refund_id": res.get("id"), "amount": res.get("amount"), "expected_amount": r["amount"]})
+    return kind
+
+
 async def apply_refund_status(db, r: dict, res: dict) -> str:
+    if await _refund_mismatch(db, r, res):
+        return "refund_mismatch"
     if res.get("id") and not r.get("provider_refund_id"):
         await db.fee_refunds.update_one({"_id": r["_id"]}, {"$set": {"provider_refund_id": res["id"]}})
     if res["status"] == "failed":
@@ -446,36 +583,54 @@ async def check_refund(db, r: dict, apply: bool = True) -> str:
 
 
 # ---------------- reconciliation ----------------
+BATCH = 200
+
+
+def _unresolved(tid: str) -> dict:
+    """Everything that may still need the provider, whatever its age; only recent settled orders are re-compared."""
+    return {"tenant_id": tid, "$or": [
+        {"status": {"$in": ACTIVE}},
+        {"status": {"$in": CLOSED}, "final_checked_at": None},
+        {"status": {"$in": PAID}, "posted_at": None},
+        {"mismatches.0": {"$exists": True}},
+        {"status": {"$in": PAID}, "updated_at": {"$gte": F.now() - timedelta(days=7)}}]}
+
+
 async def reconcile(db, tid: str, user: dict, dry_run: bool, request=None) -> dict:
-    since = F.now() - timedelta(days=7)
-    orders = await db.payment_orders.find({"tenant_id": tid, "$or": [
-        {"status": {"$in": ACTIVE}}, {"status": {"$in": ["cancelled", "expired"]}, "updated_at": {"$gte": since}},
-        {"status": {"$in": PAID}, "updated_at": {"$gte": since}}]}).to_list(500)
+    q = _unresolved(tid)
+    total = await db.payment_orders.count_documents(q)
+    orders = await db.payment_orders.find(q).sort([("last_reconciled_at", 1), ("created_at", 1)]).to_list(BATCH)
     actions, mismatches = [], []
     for o in orders:
         try:
             o2, act = await check_order(db, o, apply=not dry_run)
         except G.ProviderError as e:
             mismatches.append({"type": "provider_error", "order_id": str(o["_id"]), "message": e.message}); continue
+        finally:
+            if not dry_run:
+                await db.payment_orders.update_one({"_id": o["_id"]}, {"$set": {"last_reconciled_at": F.now()}})
         if act != "none":
             actions.append({"order_id": str(o["_id"]), "student_name": o["student_name"], "action": act, "status": o2["status"],
                             "receipt_no": o2.get("receipt_no")})
         if act == "authorized_after_close":
             mismatches.append({"type": "authorized_after_close", "order_id": str(o["_id"]), "message": "A payment was authorised on a cancelled/expired order; it is not captured and the provider releases it automatically"})
         for m in o2.get("mismatches") or []:
-            mismatches.append({"type": m["kind"], "order_id": str(o["_id"]), "message": f"Provider payment {m.get('provider_payment_id')} does not match this order; not posted"})
+            mismatches.append({"type": m["kind"], "order_id": str(o["_id"]), "message": f"Gateway record {m.get('provider_payment_id') or m.get('provider_order_id')} does not match this order; not posted"})
         if o2["status"] in PAID and o2.get("payment_id"):
             pay = await db.fee_payments.find_one({"_id": F.oid(o2["payment_id"])})
             if pay and (pay["amount"] != o2["amount"] or pay["status"] != "recorded"):
                 mismatches.append({"type": "local_payment_differs", "order_id": str(o["_id"]), "message": f"Receipt {pay.get('receipt_no')} is {pay['status']} for {pay['amount']}"})
-    for r in await db.fee_refunds.find({"tenant_id": tid, "gateway": True, "status": "gateway_pending"}).to_list(500):
+    for r in await db.fee_refunds.find({"tenant_id": tid, "gateway": True, "status": "gateway_pending"}).sort("created_at", 1).to_list(BATCH):
         try:
             res = await check_refund(db, r, apply=not dry_run)
             actions.append({"refund_id": str(r["_id"]), "action": res})
         except G.ProviderError as e:
             mismatches.append({"type": "provider_error", "refund_id": str(r["_id"]), "message": e.message})
-    run = {"tenant_id": tid, "dry_run": dry_run, "orders_checked": len(orders), "actions": actions, "mismatches": mismatches,
-           "created_by": user["id"], "created_by_name": user.get("full_name"), "created_at": F.now()}
+        for m in (await db.fee_refunds.find_one({"_id": r["_id"]})).get("mismatches") or []:
+            mismatches.append({"type": f"refund_{m['kind']}_mismatch", "refund_id": str(r["_id"]),
+                               "message": f"Gateway refund {m.get('provider_refund_id')} ({m.get('amount')}) does not match the approved refund; not posted"})
+    run = {"tenant_id": tid, "dry_run": dry_run, "orders_checked": len(orders), "orders_remaining": max(total - len(orders), 0), "actions": actions,
+           "mismatches": mismatches, "created_by": user["id"], "created_by_name": user.get("full_name"), "created_at": F.now()}
     run["_id"] = (await db.payment_reconciliation_runs.insert_one(run)).inserted_id
     if not dry_run:
         await log_event(action="payments.reconcile", resource="payment_reconciliation", resource_id=str(run["_id"]), tenant_id=tid, actor=user, request=request,

@@ -366,6 +366,14 @@ User choices: currency per school (locked after first demand); approval only abo
 - Tests: `tests/test_payments.py` 12 passed (mocked Razorpay); fees 17, integrity 22, mid-session 15 still pass. Testing agent iteration 28: 10/10 frontend flows.
 - Limits: INR only; reconciliation on demand; no parent login (shared link); real sandbox E2E needs the school's own test keys.
 
+## Implemented (2026-12-16) — Prompt 9 hardening
+- Atomic per-demand reservations (`payment_demand_locks`, unique tenant+demand) replace the racy active-order check; released on close/expiry/success; stale/orphan takeover rules.
+- Webhooks are verified only against the order's (or refunded payment's) own saved account plus same-key-id secret rotations; dedupe index is now (tenant_id, account_id, event_id) (old index dropped at startup).
+- Gateway refund results are validated (provider payment id, amount, refund id) before posting or failing; mismatches recorded, audited, reported.
+- Provider order created but id unsaved: retry or reconciliation adopts it by receipt (`orders_by_receipt`), never re-creates.
+- Reconciliation covers all unresolved records regardless of age, oldest-checked first, 200 per run with `orders_remaining`; closed orders retire after a final check ≥7 days after closing.
+- Tests: test_payments 17 passed (5 new); fees 17, integrity 22, mid-session 15 pass. Razorpay sandbox checkout NOT exercised (no school test keys).
+
 ## Backlog
 - P1: Scheduled payment reconciliation (cron) and parent portal for online fee payment.
 - P1: Platform audit-log `action` filter plus showing the `reason` (from earlier).

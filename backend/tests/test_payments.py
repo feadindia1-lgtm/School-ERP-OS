@@ -75,7 +75,8 @@ class FakeRazorpay:
         path, body = req.url.path.removeprefix("/v1"), json.loads(req.content or b"{}")
         parts = path.strip("/").split("/")
         if req.method == "GET" and path == "/orders":
-            return httpx.Response(200, json={"items": []})
+            rc = req.url.params.get("receipt")
+            return httpx.Response(200, json={"items": [{**o, "status": "created"} for o in self.orders.values() if rc and o["receipt"] == rc and o["key"] == user]})
         if req.method == "POST" and path == "/orders":
             oid = self._id("order")
             self.orders[oid] = {"id": oid, "amount": body["amount"], "currency": body["currency"], "receipt": body["receipt"], "key": user}
@@ -223,7 +224,7 @@ def _demands(sid):
 
 # ======================= tests =======================
 def test_10_setup():
-    S["tid"], S["y"], S["s"] = _school("a", 5)
+    S["tid"], S["y"], S["s"] = _school("a", 10)
     S["tidb"], S["yb"], S["sb"] = _school("b", 1)
 
 
@@ -469,7 +470,7 @@ def test_20_rotation_keeps_history_and_tenant_isolation():
     assert new["account_id"] != old["account_id"], "new orders use the new account"
     pb = FAKE.pay(new["provider_order_id"])
     raw = webhook_body("payment.captured", payment=pb)
-    assert send_webhook(S["tid"], raw, WH_A).status_code == 200, "events signed with a previous secret are still verified"
+    assert send_webhook(S["tid"], raw, WH_A).status_code == 400, "a new account's order is not settled by a previous account's secret"
     assert send_webhook(S["tid"], raw, "whsec_school_a_rotated_99999999").status_code == 200
     ob, accb = _as("ownb"), _as("accb")
     assert accb.get(f"{PAY}/orders/{S['o1']['id']}").status_code == 404
@@ -500,3 +501,154 @@ def test_21_platform_controls_providers():
     assert _code(_order("acca", S["s"][4])) in ("provider_disabled", "active_order_exists")
     assert _as("owna").get(f"{PAY}/config").json()["providers"] == []
     sa.put("/api/v1/platform/payment-providers/razorpay", json={"enabled": True})
+
+
+# ======================= follow-up: races, account binding, refund mismatches, interruptions, old records =======================
+WH_A2, WH_A3 = "whsec_school_a_rotated_99999999", "whsec_school_a_third_secret_777777"
+
+
+def _one(**q):
+    return _db().payment_orders.find_one({"tenant_id": S["tid"], **q})
+
+
+def d_pay(order):
+    return _db().fee_payments.find_one({"order_id": order["id"]})
+
+
+def _capture(order, secret):
+    p = FAKE.pay(order["provider_order_id"])
+    assert send_webhook(S["tid"], webhook_body("payment.captured", payment=p), secret).status_code == 200
+    return d_pay(order)
+
+
+def test_22_demand_reservation_is_atomic_across_different_keys():
+    s5, d = S["s"][5], _db()
+    rs = _concurrent("acca", [("POST", f"{PAY}/orders", {"json": {"student_id": s5, "academic_year_id": S["y"], "idempotency_key": uuid.uuid4().hex}})
+                              for _ in range(6)])
+    codes = sorted(r.status_code for r in rs)
+    assert codes == [201] + [409] * 5, [r.text for r in rs]
+    assert all(_code(r) == "active_order_exists" for r in rs if r.status_code == 409)
+    won = next(r.json() for r in rs if r.status_code == 201)
+    assert d.payment_orders.count_documents({"student_id": s5, "status": {"$in": ["created", "pending", "failed"]}}) == 1
+    assert d.payment_demand_locks.count_documents({"order_id": won["id"]}) == 3
+    _as("acca").post(f"{PAY}/orders/{won['id']}/cancel", json={"reason": "reissue"})
+    assert d.payment_demand_locks.count_documents({"order_id": won["id"]}) == 0, "closing an order frees its demands"
+    nxt = _order("acca", s5)
+    assert nxt.status_code == 201
+    d.payment_orders.update_one({"_id": F.oid(nxt.json()["id"])}, {"$set": {"expires_at": F.now() - timedelta(minutes=20)}})
+    again = _order("acca", s5)
+    assert again.status_code == 201 and d.payment_demand_locks.count_documents({"order_id": again.json()["id"]}) == 3, "an expired holder past grace is replaced"
+    S["s5_order"] = again.json()
+    s6, s7 = S["s"][6], S["s"][7]
+    dem6, dem7 = list(_demands(s6).values()), list(_demands(s7).values())
+    d.payment_demand_locks.insert_one({"tenant_id": S["tid"], "demand_id": dem6[0]["id"], "order_id": "0" * 24, "at": F.now() - timedelta(seconds=90)})
+    r6 = _order("acca", s6)
+    assert r6.status_code == 201 and d.payment_demand_locks.find_one({"demand_id": dem6[0]["id"]})["order_id"] == r6.json()["id"], "orphan lock from a crash is taken over"
+    S["s6_order"] = r6.json()
+    d.payment_demand_locks.insert_one({"tenant_id": S["tid"], "demand_id": dem7[1]["id"], "order_id": "1" * 24, "at": F.now()})
+    assert _code(_order("acca", s7)) == "active_order_exists", "a fresh reservation by an in-flight request is respected"
+    assert d.payment_demand_locks.count_documents({"demand_id": {"$in": [x["id"] for x in dem7]}}) == 1, "the loser leaves no partial reservation"
+    d.payment_demand_locks.delete_one({"order_id": "1" * 24})
+
+
+def test_23_webhooks_bind_to_the_orders_own_account_and_dedupe_per_account():
+    d, o = _db(), _as("owna")
+    m = _one(student_id=S["s"][4], status="created")
+    assert d.payment_accounts.find_one({"_id": F.oid(m["account_id"])})["key_id"] == "rzp_test_schoolA1" and S["s5_order"]["account_id"] != m["account_id"]
+    fp = FAKE.pay(m["provider_order_id"], status="failed")
+    raw = webhook_body("payment.failed", payment=fp)
+    assert send_webhook(S["tid"], raw, WH_A2, "evt_shared").status_code == 400, "another saved account's secret cannot act on this order"
+    assert send_webhook(S["tid"], raw, WH_A, "evt_shared").json()["result"] == "failed"
+    fp2 = FAKE.pay(S["s5_order"]["provider_order_id"], status="failed")
+    r = send_webhook(S["tid"], webhook_body("payment.failed", payment=fp2), WH_A2, "evt_shared")
+    assert r.status_code == 200 and not r.json().get("duplicate"), "same event id under a different account is a different event"
+    recs = list(d.payment_webhook_events.find({"tenant_id": S["tid"], "event_id": "evt_shared"}))
+    assert sorted(x["account_id"] for x in recs) == sorted([m["account_id"], S["s5_order"]["account_id"]])
+    assert send_webhook(S["tid"], raw, WH_A, "evt_shared").json()["duplicate"] is True
+    assert o.put(f"{PAY}/config/account", json={"provider": "razorpay", "mode": "sandbox", "key_id": "rzp_test_schoolA2", "webhook_secret": WH_A3}).json()["version"] == 4
+    o.post(f"{PAY}/config/test")
+    raw5 = webhook_body("payment.authorized", payment={**fp2, "id": "pay_auth5", "status": "authorized"})
+    assert send_webhook(S["tid"], raw5, WH_A3).status_code == 200, "a later secret rotation of the same key id still verifies"
+    assert send_webhook(S["tid"], raw5, WH_A2).status_code == 200
+    assert send_webhook(S["tid"], raw, WH_A3).status_code == 400, "but never for an order of a different key id"
+
+
+def test_24_refund_results_must_match_payment_amount_and_refund_id():
+    d, acc, acc2 = _db(), _as("acca"), _as("acc2a")
+    o7 = _order("acca", S["s"][7]).json()
+    pay = _capture(o7, WH_A3)
+    assert pay["status"] == "recorded"
+    r = acc.post(f"{FEES}/refunds", json={"payment_id": str(pay["_id"]), "amount": 10000, "method": "gateway", "reason": "Fee waiver granted",
+                                         "refund_date": F.now().date().isoformat(), "idempotency_key": uuid.uuid4().hex}).json()
+    a = acc2.post(f"{FEES}/refunds/{r['id']}/approve", json={}).json()
+    assert a["status"] == "gateway_pending" and a["provider_refund_id"]
+    pr, led = FAKE.refunds[a["provider_refund_id"]], d.fee_ledger.count_documents({"entry_type": "refund"})
+    send = lambda body, secret=WH_A3: send_webhook(S["tid"], webhook_body("refund.processed", refund=body), secret)
+    assert send({**pr, "status": "processed"}, WH_A).status_code == 400, "refund events are bound to the payment's account"
+    assert send({**pr, "status": "processed", "amount": 9999}).json()["result"] == "refund_mismatch"
+    assert send({**pr, "status": "processed", "payment_id": "pay_someoneelse"}).json()["result"] == "refund_mismatch"
+    assert send({**pr, "status": "processed", "id": "rfnd_other12345"}).json()["result"] == "refund_mismatch"
+    assert send({**pr, "status": "failed", "amount": 1}).json()["result"] == "refund_mismatch", "a mismatched failure cannot fail the refund either"
+    rf = d.fee_refunds.find_one({"_id": F.oid(r["id"])})
+    assert rf["status"] == "gateway_pending" and {m["kind"] for m in rf["mismatches"]} == {"amount", "payment", "refund_id"}
+    assert d.fee_ledger.count_documents({"entry_type": "refund"}) == led and d.fee_payments.find_one({"_id": pay["_id"]})["refunded_total"] == 0
+    rep = acc.post(f"{PAY}/reconcile", json={"dry_run": True}).json()
+    assert {"refund_amount_mismatch", "refund_payment_mismatch", "refund_refund_id_mismatch"} <= {x["type"] for x in rep["mismatches"]}
+    assert send({**pr, "status": "processed"}).json()["result"] == "refund_posted"
+    assert d.fee_payments.find_one({"_id": pay["_id"]})["refunded_total"] == 10000 and d.fee_ledger.count_documents({"entry_type": "refund"}) == led + 1
+
+
+def test_25_provider_order_created_but_id_not_saved_is_recovered_not_duplicated():
+    d, s8, s9 = _db(), S["s"][8], S["s"][9]
+    key = uuid.uuid4().hex
+    P.FAULTS.add("gateway.after_provider_order")
+    with pytest.raises(P.SimulatedInterruption):
+        _order("acca", s8, key=key)
+    lo = d.payment_orders.find_one({"idempotency_key": key})
+    assert lo["provider_order_id"] is None and len([x for x in FAKE.orders.values() if x["receipt"] == str(lo["_id"])]) == 1
+    assert _code(_order("acca", s8, key=key)) == "order_busy", "a retry inside the claim window waits rather than creating another"
+    d.payment_orders.update_one({"_id": lo["_id"]}, {"$set": {"creating_at": F.now() - timedelta(seconds=60)}})
+    r = _order("acca", s8, key=key).json()
+    assert r["duplicate"] and r["provider_order_id"] and r["recovered_provider_order"] is True
+    assert len([x for x in FAKE.orders.values() if x["receipt"] == str(lo["_id"])]) == 1, "the provider order was adopted, not recreated"
+    S["s8_order"] = r
+    key2 = uuid.uuid4().hex
+    P.FAULTS.add("gateway.after_provider_order")
+    with pytest.raises(P.SimulatedInterruption):
+        _order("acca", s9, key=key2)
+    l2 = d.payment_orders.find_one({"idempotency_key": key2})
+    d.payment_orders.update_one({"_id": l2["_id"]}, {"$set": {"creating_at": F.now() - timedelta(seconds=60)}})
+    dry = _as("acca").post(f"{PAY}/reconcile", json={"dry_run": True}).json()
+    assert any(a.get("order_id") == str(l2["_id"]) and a["action"] == "recover_provider_order" for a in dry["actions"])
+    assert d.payment_orders.find_one({"_id": l2["_id"]})["provider_order_id"] is None
+    rec = _as("acca").post(f"{PAY}/reconcile", json={"dry_run": False}).json()
+    assert any(a.get("order_id") == str(l2["_id"]) and a["action"] == "recovered_provider_order" for a in rec["actions"])
+    l2 = d.payment_orders.find_one({"_id": l2["_id"]})
+    assert l2["provider_order_id"] and len([x for x in FAKE.orders.values() if x["receipt"] == str(l2["_id"])]) == 1
+    S["s9_order"] = F.out(l2)
+
+
+def test_26_bulk_reconciliation_revisits_old_unresolved_records():
+    d, old = _db(), F.now() - timedelta(days=30)
+    o6 = S["s6_order"]
+    d.payment_orders.update_one({"_id": F.oid(o6["id"])}, {"$set": {"status": "expired", "closed_at": old, "updated_at": old, "created_at": old}})
+    FAKE.pay(o6["provider_order_id"])
+    o9 = S["s9_order"]
+    P.FAULTS.add("gateway.after_payment_insert")
+    assert send_webhook(S["tid"], webhook_body("payment.captured", payment=FAKE.pay(o9["provider_order_id"])), WH_A3).status_code == 500
+    d.payment_orders.update_one({"_id": F.oid(o9["id"])}, {"$set": {"updated_at": old, "created_at": old}})
+    o8 = S["s8_order"]
+    assert _as("acca").post(f"{PAY}/orders/{o8['id']}/cancel", json={"reason": "no longer needed"}).json()["status"] == "cancelled"
+    d.payment_orders.update_one({"_id": F.oid(o8["id"])}, {"$set": {"closed_at": old, "updated_at": old}})
+    rec = _as("acca").post(f"{PAY}/reconcile", json={"dry_run": False}).json()
+    acts = {a.get("order_id"): a["action"] for a in rec["actions"]}
+    assert acts.get(o6["id"]) == "settle" and acts.get(o9["id"]) == "post_payment", rec["actions"]
+    six = d.payment_orders.find_one({"_id": F.oid(o6["id"])})
+    assert six["status"] == "succeeded" and six["late_capture"] is True and d_pay(o6)["status"] == "recorded"
+    assert d_pay(o9)["status"] == "recorded" and d.fee_payments.count_documents({"order_id": o9["id"]}) == 1
+    assert d.payment_orders.find_one({"_id": F.oid(o8["id"])})["final_checked_at"], "a closed order is retired only after a final provider check"
+    from app.services import online_payments as OP
+    left = {str(x["_id"]) for x in d.payment_orders.find(OP._unresolved(S["tid"]))}
+    assert o8["id"] not in left and S["s5_order"]["id"] in left
+    assert rec["orders_remaining"] == 0
+

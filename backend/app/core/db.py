@@ -91,7 +91,11 @@ async def ensure_indexes() -> None:
     await db.payment_orders.create_index([("tenant_id", 1), ("provider_order_id", 1)], unique=True, **_str("provider_order_id"))
     await db.payment_orders.create_index([("tenant_id", 1), ("status", 1), ("updated_at", -1)])
     await db.payment_orders.create_index([("tenant_id", 1), ("student_id", 1), ("created_at", -1)])
-    await db.payment_webhook_events.create_index([("tenant_id", 1), ("provider", 1), ("event_id", 1)], unique=True)
+    await db.payment_webhook_events.create_index([("tenant_id", 1), ("account_id", 1), ("event_id", 1)], unique=True)
+    if "tenant_id_1_provider_1_event_id_1" in await db.payment_webhook_events.index_information():
+        await db.payment_webhook_events.drop_index("tenant_id_1_provider_1_event_id_1")
+    await db.payment_demand_locks.create_index([("tenant_id", 1), ("demand_id", 1)], unique=True)
+    await db.payment_demand_locks.create_index([("tenant_id", 1), ("order_id", 1)])
     await db.payment_reconciliation_runs.create_index([("tenant_id", 1), ("created_at", -1)])
     await db.fee_refunds.create_index([("tenant_id", 1), ("provider_refund_id", 1)], unique=True, **_str("provider_refund_id"))
     await db.payment_providers.create_index("code", unique=True)

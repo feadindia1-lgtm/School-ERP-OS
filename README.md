@@ -229,7 +229,13 @@ regenerated, the school's current account of the same mode is used).
 Staff (fees.collect) open a student in Collect & accounts → **New payment link**. The server prices the order from the
 student's open demands in the school currency (INR for Razorpay); the browser can't set the amount, currency, school or
 status. Part payments are allowed only when the school enables them; they fill the oldest demands first. Advances are
-not taken online. Only one open order may cover a demand.
+not taken online. Only one open order may cover a demand: each demand is reserved atomically for one order (a unique
+reservation per school and demand), so simultaneous requests with different keys get one link and `409
+active_order_exists` for the rest. Closing, expiring or paying the order frees the reservation; a reservation is
+taken over only if its order is closed, expired for more than 15 minutes, or was never saved (crash, after 30 s).
+
+If Razorpay creates the order but the app stops before saving its id, the next retry (same key) or reconciliation
+looks the order up at Razorpay by its receipt (the local order id) and adopts it instead of creating another.
 
 `created → pending (checkout opened/authorised) → succeeded | failed (retryable) | cancelled | expired`,
 `succeeded → partially_refunded → refunded`. Out-of-order events can never move an order backwards. A capture that
@@ -237,20 +243,26 @@ arrives after a link was cancelled or expired is still posted (the money was tak
 
 The family's browser return (`/pay/<token>`) is informational: its signature is verified and then the server asks
 Razorpay for the payment status before posting. Otherwise payment is confirmed only by a webhook whose
-`X-Razorpay-Signature` (HMAC-SHA256 of the raw body) verifies against one of the school's webhook secrets. Each
-`X-Razorpay-Event-Id` is processed once (unique per school); a failed processing attempt returns HTTP 500 so Razorpay
+`X-Razorpay-Signature` (HMAC-SHA256 of the raw body) verifies against the webhook secret of the exact saved account
+that created the order (or, for refunds, processed the payment). Later versions that only rotated secrets of the same
+key id are also accepted; another saved account of the same school is not. Each `X-Razorpay-Event-Id` is processed
+once per school and account; a failed processing attempt returns HTTP 500 so Razorpay
 retries. Failed, abandoned, cancelled and expired orders create no payment, receipt or ledger credit.
 
 ### Refunds
 Refunds of online payments use the existing request → different-person approval flow with method `gateway`. On
 approval the refund is sent to Razorpay with `X-Refund-Idempotency` (`gateway_pending`); the ledger debit and receipt
 update happen only when Razorpay confirms (`refund.processed` webhook or reconciliation), then the refund is
-`approved`. A provider failure becomes `gateway_failed` with nothing posted. Pending gateway refunds count against the
-refundable amount. Online payments cannot be reversed (use a refund).
+`approved`. A provider failure becomes `gateway_failed` with nothing posted. Every provider refund result (webhook or
+status check) must match the approved refund's provider payment id, amount and (once known) refund id; otherwise it is
+recorded as a mismatch, audited, reported by reconciliation, and nothing is posted or failed. Pending gateway refunds
+count against the refundable amount. Online payments cannot be reversed (use a refund).
 
 ### Reconciliation
-Settings → Payments → **Check only** (dry run) or **Reconcile & repair**. It checks open orders, recently
-closed/paid orders and pending gateway refunds against Razorpay: posts captured payments that never arrived by
+Settings → Payments → **Check only** (dry run) or **Reconcile & repair**. It checks every unresolved record whatever
+its age (open orders, cancelled/expired orders until a provider check at least 7 days after closing finds nothing,
+paid orders whose posting is unfinished, orders with mismatches, pending gateway refunds) plus paid orders from the
+last 7 days, least recently checked first, 200 per run (`orders_remaining` shows what is left). It posts captured payments that never arrived by
 webhook, finishes interrupted postings, captures authorised payments, expires stale links, completes or fails gateway
 refunds, and reports mismatches (wrong amount/currency, payment differs from receipt, authorised after close) without
 changing them. Every step is idempotent. Staff can also press **Check status** on one order.

@@ -89,7 +89,7 @@ function Reconcile() {
       <p className="text-xs text-[var(--tinted-grey-500)]">Compares recent payment links and gateway refunds with Razorpay. Repairs missed or interrupted postings and expires stale links without duplicating payments, receipts or ledger entries. Mismatches are only reported.</p>
       {run && (
         <div className="text-xs space-y-1" data-testid="pay-reconcile-result">
-          <div>{run.dry_run ? "Check only" : "Applied"} · {run.orders_checked} orders checked · {run.actions.length} actions · {run.mismatches.length} mismatches</div>
+          <div>{run.dry_run ? "Check only" : "Applied"} · {run.orders_checked} orders checked{run.orders_remaining ? ` (${run.orders_remaining} more next run)` : ""} · {run.actions.length} actions · {run.mismatches.length} mismatches</div>
           {run.actions.map((a, i) => <div key={i} className="font-mono">{a.student_name || a.refund_id}: {a.action}{a.receipt_no ? ` → ${a.receipt_no}` : ""}</div>)}
           {run.mismatches.map((m, i) => <div key={i} className="text-red-700" data-testid={`pay-mismatch-${i}`}>{m.type}: {m.message}</div>)}
         </div>
