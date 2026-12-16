@@ -358,8 +358,16 @@ User choices: currency per school (locked after first demand); approval only abo
 - Tests: `test_fees_midsession.py` 15 passed. test_fees 17 and test_fees_integrity 22 pass with an auto-preview helper. Testing agent iteration 27: all flows pass; mobile overflow and small UX items fixed afterwards.
 - Known limits: transport is not covered (it is billed from the subscription start). A requester cannot reject their own pending exception; they can revoke it.
 
+## Implemented (2026-12-16) — Prompt 9 online payments (Razorpay, per-school merchant account)
+- `services/payment_gateway.py`: provider interface + registry (Razorpay only), Fernet/MultiFernet credential encryption (`PAYMENT_CREDENTIALS_KEY`), `PAYMENTS_LIVE_ENABLED` gate. `services/online_payments.py`: orders, status lifecycle (compare-and-set transitions), settle → `fee_posting.post_payment` (one payment `channel=online`, one receipt, one ledger credit, key `gw:{order}`), webhooks (HMAC raw body, unique event id per tenant, retry on failure), gateway refunds, reconciliation, key-rotation fallback.
+- Routes `payment_routes.py`: `/school/payments/{status,config,config/account,config/test,config/settings,orders,orders/{id}/check|cancel,reconcile,reconcile/runs,webhook-events}`, public `/public/pay/{token}` (+attempt, return), `POST /payments/webhooks/razorpay/{tenant_id}`, platform `/platform/payment-providers`.
+- Refunds of online payments: method `gateway`; approval → provider refund (`gateway_pending`) → ledger posted only on provider `processed` (`approved`); `gateway_failed` posts nothing. Online payments cannot be reversed. `fee_posting.post_refund` shared with offline refunds.
+- New permission `payments.configure` (school_owner, school_admin). UI: Settings → Payments (onboarding redirect after registration), Collect → Online payment links panel, public `/pay/:token` with Razorpay Checkout, Platform → Payment providers.
+- Tests: `tests/test_payments.py` 12 passed (mocked Razorpay); fees 17, integrity 22, mid-session 15 still pass. Testing agent iteration 28: 10/10 frontend flows.
+- Limits: INR only; reconciliation on demand; no parent login (shared link); real sandbox E2E needs the school's own test keys.
+
 ## Backlog
-- P1: Prompt 9 online payments (gateway orders, webhooks, reconciliation, duplicate webhooks).
+- P1: Scheduled payment reconciliation (cron) and parent portal for online fee payment.
 - P1: Platform audit-log `action` filter plus showing the `reason` (from earlier).
 - P2: Communications module to deliver `outbox_events` by SMS/WhatsApp/email; email/SMS of applicant links (Prompt 15).
 - P2: Separate half-day bell timings (different period times on half-days); teacher consecutive-period limits; drag-to-swap on the generated preview.

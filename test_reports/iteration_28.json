@@ -1,0 +1,50 @@
+{
+  "summary": "Prompt 9 payment gateway, frontend only. I registered a throwaway school (test-pay-ui2712) at /register and tested onboarding, Settings -> Payments, the Fees online-payments panel, accountant access, the platform providers page, the public pay page and mobile at 390px. All 10 requested flows pass. No real credentials were used. The connection test with fake keys failed as expected.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "PaymentSettingsPage account history", "issue": "The history row shows the Pill 'APPROVED' for the active account (status 'active' is mapped to the 'approved' style) even when the connection test failed. The panel header says FAILED at the same time, which reads as a contradiction. Show 'Active' or the verification state instead.", "selector": "[data-testid=pay-history-1]", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Settings -> Payments, mobile 390px", "issues": ["No page-level horizontal overflow (scrollWidth 390). The form inputs and selects reach almost to the panel's right edge (right padding about 4px against about 21px on the left), so the grid content looks slightly wider than the panel.", "The webhook-events table is 408px wide and scrolls inside its own container. The headers are cramped ('DELIVERIE' is clipped)."]},
+      {"screen": "Fees -> Collect & accounts", "issues": ["The student picker dropdown stays open after a student is picked (existing behaviour).", "The offline payment date uses the browser's native date input instead of the shadcn calendar (existing behaviour)."]},
+      {"screen": "Settings -> Payments", "issues": ["The Account history panel is empty with no message before an account is saved."]}
+    ]
+  },
+  "passed_tests": [
+    "/register with slug test-pay-ui2712 redirects to /school/settings/payments?welcome=1. The pay-onboarding-banner is visible, and pay-onboarding-skip goes to /school.",
+    "The owner sees sch-nav-payment-settings, and the link opens payment-settings-page.",
+    "pay-provider-select offers only 'Razorpay'. pay-mode-select offers only 'Sandbox (test mode, no real money)'.",
+    "Key id rzp_live_x12345 in sandbox mode shows the toast 'A sandbox Razorpay key id starts with rzp_test_' and no account is saved.",
+    "Webhook secret 'short123' shows the toast 'The webhook secret looks too short'.",
+    "Saving the fake keys: pay-account-status shows 'razorpay · sandbox · rzp_test_fake12345 · FAILED'. pay-verification-error shows 'Razorpay rejected the school's API keys...'. pay-history-1 shows v1. The secrets appear nowhere in the page HTML; the secret inputs are cleared and the labels show only masked hints (••••t123, ••••fXYZ).",
+    "pay-test-connection shows an error toast with the same rejection message.",
+    "pay-enabled-switch with an unverified account shows the toast 'Save and successfully test the provider connection before switching online payments on'. The switch stays unchecked, including after a reload.",
+    "pay-webhook-url shows https://schoolos-foundation-1.preview.emergentagent.com/api/v1/payments/webhooks/razorpay/<tenant id>.",
+    "pay-reconcile-dry shows 'Check only · 0 orders checked · 0 actions · 0 mismatches'. pay-reconcile-run shows 'Applied · 0 orders checked...'.",
+    "Fees collect: for a student with 3 demands, online-payments-panel shows online-payments-off and there is no btn-new-online-order. An offline cash payment of INR 500 recorded RCPT-2026-000001 and the Apr demand became partially paid.",
+    "Accountant: sch-nav-payment-settings is not present. /school/settings/payments shows pay-settings-denied. The fees panel shows online-payments-off.",
+    "Superadmin: nav-payment-providers opens /platform/payments. It lists only platform-provider-razorpay ('Razorpay · INR') and platform-live-status says 'disabled (sandbox only)'. The toggle went off and back ON, and stays checked after a reload.",
+    "/pay/invalid-token-xyz123 shows pay-error 'This payment link is not valid'.",
+    "Mobile 390px: neither the settings page nor the pay page overflows horizontally."
+  ],
+  "test_report_links": ["/app/backend/tests/payments_ui_setup.py", "/app/backend/tests/payments_ui_cleanup.py"],
+  "action_items": [
+    "(Low) In the account history, show 'Active' or the verification status instead of the 'approved' pill.",
+    "(Low) On mobile, fix the right padding or overflow of the inputs in the Gateway account panel.",
+    "(Low) Add an empty-state message to Account history."
+  ],
+  "critical_code_review_comments": [
+    "PaymentSettingsPage: the SettingsForm 'Links valid for' input saves on every blur, even when the value has not changed. This triggers a 'Saved' toast and an audit write each time. Compare with the stored value first.",
+    "PaymentSettingsPage AccountForm save: if the PUT succeeds but /config/test throws (network error), the user sees only an error and the form keeps the typed secrets. onSaved is not called, so the status is stale until a reload.",
+    "PayPage and FeeCollectPage both use data-testid='pay-amount' (on different pages, so there is no runtime clash). Rename one for clarity.",
+    "The Reconcile panel is shown before any gateway account exists. Consider hiding it or explaining why it is there."
+  ],
+  "updated_files": ["/app/backend/tests/payments_ui_setup.py", "/app/backend/tests/payments_ui_cleanup.py"],
+  "success_rate": {"backend": "not tested (frontend only)", "frontend": "100% (10/10 requested flows)"},
+  "seed_data_creation": "Throwaway school test-pay-ui2712, registered in the UI, plus API seed data: year 2026-27, Class 1/A, accountant acc@test-pay-ui2712.example.com, student TEST_Kid Pay, tuition demands and 1 offline payment. All of it was deleted by tenant id after testing (56 docs); the owner login now returns 401. The platform Razorpay toggle ended ON.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Register a school in the UI (slug test-pay-ui...). Then run: REACT_APP_BACKEND_URL=... python3 /app/backend/tests/payments_ui_setup.py <slug> SchoolOwner@123. This seeds the year, class, accountant (Staff@12345), a student with demands and INR currency, and writes /tmp/payui.json. Clean up with: python3 /app/backend/tests/payments_ui_cleanup.py <slug> (accepts only slugs starting with test-pay-ui). Fees student picker: fill fees-student-search, then click fees-student-option-<id>. The connection test with fake keys returns 'Razorpay rejected the school's API keys', so outbound network to Razorpay works. The enable path, real checkout and order creation cannot be tested in the UI without real sandbox keys."
+}

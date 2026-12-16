@@ -13,7 +13,7 @@ import { Panel, Pill } from "./fees/feeShared";
 const PAY = "/school/payments";
 
 function Field({ label, children }) {
-  return <div className="space-y-1"><Label className="overline text-[9px]">{label}</Label>{children}</div>;
+  return <div className="space-y-1 min-w-0"><Label className="overline text-[9px]">{label}</Label>{children}</div>;
 }
 
 function AccountForm({ cfg, onSaved }) {
@@ -95,7 +95,7 @@ function Reconcile() {
         </div>
       )}
       <div className="overflow-x-auto"><table className="w-full text-xs">
-        <thead><tr className="text-left overline text-[9px]"><th className="p-1">Webhook event</th><th>Type</th><th>Result</th><th>Deliveries</th><th>Received</th></tr></thead>
+        <thead><tr className="text-left overline text-[9px]"><th className="p-1">Webhook event</th><th>Type</th><th>Result</th><th>Tries</th><th>Received</th></tr></thead>
         <tbody>{events.map((e) => <tr key={e.id} className="border-t"><td className="p-1 font-mono">{e.event_id}</td><td>{e.type}</td><td><Pill status={e.status} /> {e.result}</td><td>{e.deliveries}</td><td>{new Date(e.received_at).toLocaleString()}</td></tr>)}</tbody>
       </table></div>
       {events.length === 0 && <div className="text-xs text-[var(--tinted-grey-500)]">No webhook events received yet.</div>}
@@ -143,7 +143,8 @@ export default function PaymentSettingsPage() {
       {can("fees.setup") && <Reconcile />}
       <Panel title="Account history" testid="pay-history-panel">
         <p className="text-xs text-[var(--tinted-grey-500)]">A change or rotation applies to new payment links only. Earlier payments stay linked to the account that processed them for refunds and reconciliation.</p>
-        {cfg.history.map((h) => <div key={h.id} className="text-xs border-t py-1 font-mono" data-testid={`pay-history-${h.version}`}>v{h.version} · {h.provider} · {h.mode} · {h.key_id} · <Pill status={h.status === "active" ? "approved" : h.status} /> · {h.created_by_name} · {new Date(h.created_at).toLocaleString()}</div>)}
+        {cfg.history.map((h) => <div key={h.id} className="text-xs border-t py-1 font-mono" data-testid={`pay-history-${h.version}`}>v{h.version} · {h.provider} · {h.mode} · {h.key_id} · <Pill status={h.status} /> · {h.verified_at ? "connection ok" : "not verified"} · {h.created_by_name} · {new Date(h.created_at).toLocaleString()}</div>)}
+        {cfg.history.length === 0 && <div className="text-xs text-[var(--tinted-grey-500)]">No gateway account saved yet.</div>}
       </Panel>
     </div>
   );

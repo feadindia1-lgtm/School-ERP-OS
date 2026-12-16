@@ -145,6 +145,7 @@ export const STATUS_CLS = {
   created: "bg-sky-100 text-sky-900", succeeded: "bg-emerald-100 text-emerald-900", cancelled: "bg-[var(--tinted-grey-100)] text-[var(--tinted-grey-700)]",
   expired: "bg-[var(--tinted-grey-100)] text-[var(--tinted-grey-700)]", refunded: "bg-violet-100 text-violet-900", partially_refunded: "bg-violet-100 text-violet-900",
   gateway_pending: "bg-amber-100 text-amber-900", gateway_failed: "bg-red-100 text-red-900", processing: "bg-amber-100 text-amber-900",
+  active: "bg-emerald-100 text-emerald-900", retired: "bg-[var(--tinted-grey-100)] text-[var(--tinted-grey-700)]",
 };
 
 export function Pill({ status, testid }) {
