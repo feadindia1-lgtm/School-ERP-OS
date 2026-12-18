@@ -114,6 +114,8 @@ export default function SchoolShell() {
                 <SidebarLink to="/school/staff/dept-desig" icon={Buildings} label="Departments & designations" testid="sch-nav-dept-desig" />
                 <SidebarLink to="/school/staff/leave-types" icon={Gear} label="Leave types" testid="sch-nav-leave-types" />
                 <SidebarLink to="/school/staff/leaves" icon={AirplaneTilt} label="Leave applications" testid="sch-nav-leaves" />
+                {can("payroll.view") && <SidebarLink to="/school/payroll" icon={Coins} label="Payroll" testid="sch-nav-payroll" />}
+                {can("payroll.payslip.self") && <SidebarLink to="/school/my-payslips" icon={ClipboardText} label="My payslips" testid="sch-nav-my-payslips" />}
               </div>
             </div>
 

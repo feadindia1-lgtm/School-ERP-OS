@@ -51,6 +51,8 @@ import FeeSetupPage from "@/pages/school/fees/FeeSetupPage";
 import FeeCollectPage from "@/pages/school/fees/FeeCollectPage";
 import FeeReportsPage from "@/pages/school/fees/FeeReportsPage";
 import PaymentSettingsPage from "@/pages/school/PaymentSettingsPage";
+import PayrollPage from "@/pages/school/payroll/PayrollPage";
+import MyPayslipsPage from "@/pages/school/payroll/MyPayslipsPage";
 import PayPage from "@/pages/PayPage";
 import PlatformPaymentsPage from "@/pages/platform/PlatformPaymentsPage";
 import { FeeBillingPage, FeeApprovalsPage } from "@/pages/school/fees/FeeBillingPages";
@@ -150,6 +152,8 @@ export default function App() {
               <Route path="fees/approvals" element={<FeeApprovalsPage />} />
               <Route path="fees/reports" element={<FeeReportsPage />} />
               <Route path="settings/payments" element={<PaymentSettingsPage />} />
+              <Route path="payroll" element={<PayrollPage />} />
+              <Route path="my-payslips" element={<MyPayslipsPage />} />
             </Route>
 
             <Route path="*" element={<Navigate to="/" replace />} />

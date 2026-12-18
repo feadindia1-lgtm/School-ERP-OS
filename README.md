@@ -272,6 +272,70 @@ the family's browser to load `checkout.razorpay.com`; no parent login (families 
 tests use a mocked Razorpay API, so a real sandbox run still has to be done with the school's own test keys.
 
 
+## Payroll (Staff Master + Attendance + Leave → Payroll)
+
+Payroll is separate from fees: it never touches receipts, fee payments or the fee ledger. Everything is per school.
+
+### Setup (Staff → Payroll → Setup / Salary)
+1. **Periods, cutoffs, rules:** period start day (1 = calendar month; 26 = 26th–25th, named by the month it ends in),
+   pay day (same or next month), attendance cutoff (days after period end before a run can be submitted), automatic LWP
+   for absences without approved leave (**off by default**), and the late rule (off by default).
+2. **Pay groups** choose how one day's pay is counted: *calendar* days in the period, *working* days (group's weekdays
+   minus school holidays), or a *fixed* number of days (e.g. 30).
+3. **Components:** BASIC, HRA and the statutory templates PF, ESI, PT and TDS are created without rates. Edit, delete
+   (if never used; otherwise it is deactivated) or add components. Rule-based components hold effective-dated rules:
+   `employee_pct`/`employer_pct` of `gross` or listed `base_components`, optional `base_cap`, eligibility `min_gross` /
+   `max_gross`, or `slabs` of fixed amounts by gross. No rate is built in. TDS is a per-employee monthly amount.
+4. **Salary structures** are effective-dated per employee (pay group, BASIC amount, % lines such as HRA 40% of BASIC,
+   fixed deductions, statutory codes, bank details). A new structure closes the previous one the day before; dates inside
+   an already submitted/finalized period are refused.
+5. Settings, each pay group and each component used must be **marked reviewed** before a run can be finalized;
+   any edit clears the review.
+
+### Calculation rules
+- Inputs are only approved leave and recorded staff attendance (including approved attendance corrections). Per working
+  day in employment: approved paid leave → paid; approved unpaid leave → LWP; present/late/excused → paid;
+  half-day → ½ paid + ½ unexplained; absent or on_leave without approved leave → unexplained; no record → missing.
+  Pending leave and pending corrections are flagged, never deducted.
+- Unexplained days are deducted only if automatic LWP is on, or a reviewer adds an audited **attendance adjustment**
+  (`lwp_days`, `excused_days`, `late_waived`). Missing records are never auto-deducted.
+- Late rule: `floor(max(0, lates − waived − grace) ÷ per) × deduct_days`.
+- Unpaid days = unpaid leave + auto LWP + reviewer LWP + late rule + days not employed (joining/exit), capped at the basis.
+- Each LWP-reducible earning = `amount − round(amount × unpaid ÷ basis)`; amounts are integer paise, rounded half-up.
+- Statutory: base (gross or listed components after LWP) → cap → % for employee and employer; slabs by gross;
+  skipped when gross is outside the eligibility range. A statutory code with no rule in effect on the period end blocks
+  finalization.
+- The preview shows attendance inputs, the LWP formula, each earning/deduction formula, employer contributions and net.
+
+**Worked example** (calendar basis, November = 30 days): BASIC ₹30,000, HRA 40% of BASIC, TDS ₹1,000, PF 12%/12% of
+BASIC capped at ₹15,000, PT ₹200 for gross ≥ ₹15,000. Two days of approved unpaid leave, one absence and one missing
+day not yet reviewed: unpaid = 2. BASIC = 30,000 × 28/30 = ₹28,000; HRA = 12,000 × 28/30 = ₹11,200; gross ₹39,200;
+PF = 12% of ₹15,000 = ₹1,800 (employer ₹1,800); PT ₹200; net = 39,200 − 1,000 − 1,800 − 200 = **₹36,200**.
+With the late rule (grace 3, per 1, 0.5 day) and 5 lates, one waived: (5 − 1 − 3) ÷ 1 × 0.5 = 0.5 day; adding a
+reviewer LWP of 1 day for the missing day gives 3.5 unpaid days and BASIC = 30,000 − 3,500 = ₹26,500.
+Working basis: a joiner on 16 Nov with 21 working days and 10 before joining gets BASIC 20,000 × 11/21 = ₹10,476.19.
+
+### Run lifecycle
+`draft` (Calculate/Recalculate; review every flagged row) → `submitted` (only after the attendance cutoff, and only if the
+data still matches the preview) → `approved` (by a **different** user with payroll.approve) → `finalized` (payslips
+issued; requires reviewed settings). One regular run per period; creating it again returns the same run. Finalizing is
+repeat-safe (one payslip per employee per run, numbered `PS-<period>-<employee code>`). Finalized runs and payslips
+are never recalculated; corrections go into a **supplemental run** (`PS-<period>-S<n>-<code>`) with its own approval.
+
+### Payments
+From a finalized run, download the bank transfer sheet (unpaid employees only), pay through the bank, then record each
+confirmed reference. A failed transfer can be recorded and retried; a salary already paid cannot be paid again (same
+reference = harmless retry, different reference = refused). No money moves from the app.
+
+### Roles
+Owner/school admin: everything. Principal: view + approve/finalize. HR officer: configure + prepare. Accountant: view +
+bank sheet/payments. Teachers and staff: **My payslips** only, matched by the login linked to their staff record.
+
+**Limitations:** monthly periods only; one salary structure per period (the one in effect at period end, no mid-period
+split); no payroll tax computation (TDS amount is entered); bank sheet is a generic CSV (not a bank-specific format);
+leave encashment, loans and arrears automation are not included (use supplemental runs).
+
+
 ## Tests
 
 `backend/tests/test_tt_review_workbook.py` runs the app in-process against a throw-away database
@@ -285,6 +349,7 @@ cd backend && python -m pytest tests/test_fees.py -q
 cd backend && python -m pytest tests/test_fees_integrity.py -q
 cd backend && python -m pytest tests/test_fees_midsession.py -q
 cd backend && python -m pytest tests/test_payments.py -q
+cd backend && python -m pytest tests/test_payroll.py -q
 ```
 
 Run the two fee suites as separate commands (each pins its own throw-away database).
