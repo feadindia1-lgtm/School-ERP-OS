@@ -8,7 +8,7 @@ import { Panel, Pill, newKey } from "../fees/feeShared";
 import { PRL, RunDetail, fmt, run, toMinor } from "./PayrollRun";
 import { PayrollSetup } from "./PayrollSetup";
 
-function Runs({ can }) {
+function Runs({ can, me }) {
   const [runs, setRuns] = useState([]);
   const [sel, setSel] = useState(null);
   const [period, setPeriod] = useState(new Date().toISOString().slice(0, 7));
@@ -16,7 +16,7 @@ function Runs({ can }) {
   const [emps, setEmps] = useState([]);
   const [key, setKey] = useState(newKey());
   const load = useCallback(async () => { const d = await run(() => api.get(`${PRL}/runs`)); if (d) setRuns(d); }, []);
-  useEffect(() => { load(); run(() => api.get("/school/staff/employees", { params: { page_size: 200 } })).then((d) => d && setEmps(d.items)); }, [load]);
+  useEffect(() => { load(); run(() => api.get(`${PRL}/employees`)).then((d) => d && setEmps(d)); }, [load]);
   const create = async (kind) => {
     const body = { period_key: period, kind, idempotency_key: key };
     if (kind === "supplemental") Object.assign(body, { reason: sup.reason, lines: [{ employee_id: sup.employee_id, component_code: sup.component_code, amount: toMinor(sup.amount || 0) }] });
@@ -49,7 +49,7 @@ function Runs({ can }) {
         ))}
         {runs.length === 0 && <div className="text-xs text-[var(--tinted-grey-500)]">No payroll runs yet.</div>}
       </Panel>
-      {sel && <RunDetail key={sel} id={sel} can={can} onChanged={load} />}
+      {sel && <RunDetail key={sel} id={sel} can={can} me={me} onChanged={load} />}
     </div>
   );
 }
@@ -59,17 +59,19 @@ function Structures({ can }) {
   const [eid, setEid] = useState("");
   const [list, setList] = useState([]);
   const [groups, setGroups] = useState([]);
-  const [f, setF] = useState({ effective_from: "", pay_group_id: "", basic: "", hra_pct: "", tds: "", statutory: "PF,PT", account_no: "", ifsc: "", reason: "" });
-  useEffect(() => { run(() => api.get("/school/staff/employees", { params: { page_size: 200 } })).then((d) => d && setEmps(d.items)); run(() => api.get(`${PRL}/pay-groups`)).then((d) => d && setGroups(d)); }, []);
-  const load = useCallback(async () => { if (eid) { const d = await run(() => api.get(`${PRL}/structures`, { params: { employee_id: eid } })); if (d) setList(d); } }, [eid]);
-  useEffect(() => { load(); }, [load]);
+  const blankF = { effective_from: "", pay_group_id: "", basic: "", hra_pct: "", tds: "", statutory: "PF,PT", account_no: "", ifsc: "", reason: "" };
+  const [f, setF] = useState(blankF);
+  useEffect(() => { run(() => api.get(`${PRL}/employees`)).then((d) => d && setEmps(d)); run(() => api.get(`${PRL}/pay-groups`)).then((d) => d && setGroups(d)); }, []);
+  const load = useCallback(async () => { setList([]); if (eid) { const d = await run(() => api.get(`${PRL}/structures`, { params: { employee_id: eid } })); if (d) setList(d); } }, [eid]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { setF(blankF); load(); }, [load]);
   const save = async () => {
     const lines = [{ code: "BASIC", amount: toMinor(f.basic) }];
     if (f.hra_pct) lines.push({ code: "HRA", pct: Number(f.hra_pct), of: "BASIC" });
     if (f.tds) lines.push({ code: "TDS", amount: toMinor(f.tds) });
     const body = { employee_id: eid, effective_from: f.effective_from, pay_group_id: f.pay_group_id, lines, statutory: f.statutory.split(",").map((s) => s.trim()).filter(Boolean),
       payment: { method: "bank", account_no: f.account_no || null, ifsc: f.ifsc || null }, reason: f.reason };
-    if (await run(() => api.post(`${PRL}/structures`, body), "Salary structure saved")) load();
+    if (await run(() => api.post(`${PRL}/structures`, body), "Salary structure saved")) { setF(blankF); load(); }
   };
   return (
     <Panel title="Salary structures (effective-dated)" testid="payroll-structures">
@@ -113,7 +115,7 @@ export default function PayrollPage() {
       <Tabs defaultValue="runs">
         <TabsList><TabsTrigger value="runs" data-testid="tab-payroll-runs">Runs</TabsTrigger><TabsTrigger value="structures" data-testid="tab-payroll-structures">Salary</TabsTrigger>
           <TabsTrigger value="setup" data-testid="tab-payroll-setup">Setup</TabsTrigger><TabsTrigger value="reports" data-testid="tab-payroll-reports">Reports</TabsTrigger></TabsList>
-        <TabsContent value="runs"><Runs can={can} /></TabsContent>
+        <TabsContent value="runs"><Runs can={can} me={user?.id} /></TabsContent>
         <TabsContent value="structures"><Structures can={can} /></TabsContent>
         <TabsContent value="setup"><PayrollSetup can={can} /></TabsContent>
         <TabsContent value="reports"><Reports /></TabsContent>

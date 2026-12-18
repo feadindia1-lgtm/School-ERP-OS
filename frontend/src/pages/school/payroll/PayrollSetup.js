@@ -18,7 +18,7 @@ function Settings({ can }) {
   const lr = s.late_rule;
   return (
     <Panel title="Periods, cutoffs and rules" testid="payroll-settings" right={<Reviewed at={s.reviewed_at} name={s.reviewed_by_name} />}>
-      <div className="grid md:grid-cols-2 gap-3 text-xs">
+      <fieldset disabled={!can("payroll.configure")} className="grid md:grid-cols-2 gap-3 text-xs [&_label]:flex-wrap">
         <label className="flex items-center gap-2">Period starts on day {num("period_start_day")} of the month</label>
         <label className="flex items-center gap-2">Pay on day {num("pay_day")} <Switch checked={s.pay_in_next_month} onCheckedChange={(v) => setS({ ...s, pay_in_next_month: v })} data-testid="prl-set-next-month" /> of the following month</label>
         <label className="flex items-center gap-2">Attendance final {num("attendance_cutoff_days")} day(s) after period end</label>
@@ -27,7 +27,7 @@ function Settings({ can }) {
           <Input type="number" className="w-16 h-8" value={lr.grace} onChange={(e) => setS({ ...s, late_rule: { ...lr, grace: Number(e.target.value) } })} data-testid="prl-set-late-grace" /> free lates, every
           <Input type="number" className="w-16 h-8" value={lr.per} onChange={(e) => setS({ ...s, late_rule: { ...lr, per: Number(e.target.value) } })} data-testid="prl-set-late-per" /> lates deduct
           <Input type="number" step="0.5" className="w-16 h-8" value={lr.deduct_days} onChange={(e) => setS({ ...s, late_rule: { ...lr, deduct_days: Number(e.target.value) } })} data-testid="prl-set-late-days" /> day(s)</label>
-      </div>
+      </fieldset>
       {can("payroll.configure") && <div className="flex gap-2"><Button size="sm" onClick={save} data-testid="btn-prl-settings-save">Save</Button>
         <Button size="sm" variant="outline" onClick={async () => { if (await run(() => api.post(`${PRL}/settings/review`), "Marked reviewed")) load(); }} data-testid="btn-prl-settings-review">Mark reviewed</Button></div>}
     </Panel>
@@ -72,7 +72,7 @@ function Components({ can }) {
         <span className="flex gap-1 items-center"><Reviewed at={c.reviewed_at} name={c.reviewed_by_name} />
           {can("payroll.configure") && <><Button size="sm" variant="ghost" onClick={() => setEdit({ ...c, rules_text: JSON.stringify(c.rules, null, 1) })} data-testid={`btn-component-edit-${c.code}`}>Edit</Button>
             {!c.reviewed_at && <Button size="sm" variant="ghost" onClick={async () => { if (await run(() => api.post(`${PRL}/components/${c.id}/review`), "Reviewed")) load(); }} data-testid={`btn-component-review-${c.code}`}>Mark reviewed</Button>}
-            <Button size="sm" variant="ghost" onClick={async () => { const d = await run(() => api.delete(`${PRL}/components/${c.id}`)); if (d) load(); }} data-testid={`btn-component-delete-${c.code}`}>Delete</Button></>}</span></div>)}
+            <Button size="sm" variant="ghost" onClick={async () => { const d = await run(() => api.delete(`${PRL}/components/${c.id}`), "Removed"); if (d) load(); }} data-testid={`btn-component-delete-${c.code}`}>Delete</Button></>}</span></div>)}
       {edit && <div className="grid md:grid-cols-3 gap-2 text-xs border-t pt-2" data-testid="component-editor">
         <Input placeholder="CODE" value={edit.code} disabled={!!edit.id} onChange={(e) => setEdit({ ...edit, code: e.target.value.toUpperCase() })} data-testid="component-code" />
         <Input placeholder="Name" value={edit.name} onChange={(e) => setEdit({ ...edit, name: e.target.value })} data-testid="component-name" />
@@ -81,7 +81,7 @@ function Components({ can }) {
         <label className="flex items-center gap-2"><Switch checked={edit.prorate_lwp} onCheckedChange={(v) => setEdit({ ...edit, prorate_lwp: v })} data-testid="component-prorate" /> Reduce by LWP</label>
         <textarea className="border p-2 font-mono md:col-span-3 h-28" value={edit.rules_text} onChange={(e) => setEdit({ ...edit, rules_text: e.target.value })} data-testid="component-rules"
           placeholder='[{"effective_from":"2026-04-01","base":"components","base_components":["BASIC"],"base_cap":1500000,"employee_pct":12,"employer_pct":12}]' />
-        <div className="flex gap-2"><Button size="sm" onClick={save} data-testid="btn-component-save">Save</Button><Button size="sm" variant="ghost" onClick={() => setEdit(null)}>Close</Button></div>
+        <div className="flex gap-2"><Button size="sm" onClick={save} data-testid="btn-component-save">Save</Button><Button size="sm" variant="ghost" onClick={() => setEdit(null)} data-testid="btn-component-close">Close</Button></div>
       </div>}
     </Panel>
   );

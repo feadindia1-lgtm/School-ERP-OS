@@ -374,6 +374,13 @@ User choices: currency per school (locked after first demand); approval only abo
 - Reconciliation covers all unresolved records regardless of age, oldest-checked first, 200 per run with `orders_remaining`; closed orders retire after a final check ≥7 days after closing.
 - Tests: test_payments 17 passed (5 new); fees 17, integrity 22, mid-session 15 pass. Razorpay sandbox checkout NOT exercised (no school test keys).
 
+## Implemented (2026-12-18) — Prompt 10 Leave + Payroll
+- `services/payroll.py` (periods, day classification from approved leave + staff attendance, LWP bases calendar/working/fixed, auto-LWP flag (off by default), late rule, statutory effective-dated rules with eligibility/base/cap/employee+employer %/slabs, formulas) and `api/v1/payroll_routes.py` (`/school/payroll/...` settings+review, pay-groups, components (templates PF/ESI/PT/TDS without rates; edit/delete/create), effective-dated structures, attendance adjustments, runs draft→submitted→approved→finalized, row reviews, supplemental runs, payslips (+ my payslips, PDFs), bank-sheet CSV, payment references, summary report, employees list).
+- New permissions payroll.configure/prepare/approve/view/pay/payslip.self; principal approves, HR prepares, accountant pays, staff see own payslips.
+- UI: Staff → Payroll (Runs/Salary/Setup/Reports), My payslips.
+- Tests: tests/test_payroll.py 10 passed; testing agent iteration 29 ~92% frontend; its medium issues fixed (accountant permission toasts, Setup mobile overflow, admin payslip list, preparer approve hint, structure form reset).
+- Limits: monthly periods only; structure in effect at period end (no mid-period split); TDS amount entered (no tax computation); generic CSV bank sheet.
+
 ## Backlog
 - P1: Scheduled payment reconciliation (cron) and parent portal for online fee payment.
 - P1: Platform audit-log `action` filter plus showing the `reason` (from earlier).

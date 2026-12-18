@@ -320,6 +320,12 @@ async def list_adjustments(period_key: str, user: dict = Depends(require_permiss
 
 
 # ---------------- runs ----------------
+@router.get("/employees")
+async def payroll_employees(user: dict = Depends(require_permission(P_PAYROLL_VIEW))):
+    docs = await get_db().employees.find({"tenant_id": user["tenant_id"]}, {"first_name": 1, "last_name": 1, "employee_code": 1, "status": 1}).sort("first_name", 1).to_list(5000)
+    return [F.out(e) for e in docs]
+
+
 class RunIn(BaseModel):
     period_key: str = Field(pattern=PERIOD)
     kind: str = Field("regular", pattern="^(regular|supplemental)$")

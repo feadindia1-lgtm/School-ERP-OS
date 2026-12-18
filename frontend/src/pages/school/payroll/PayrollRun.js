@@ -40,7 +40,7 @@ function ItemRow({ it, r, can, onChange }) {
           <div className="space-y-0.5">{it.formulas.map((f, k) => <div key={k} className="font-mono text-[11px]">{f}</div>)}</div>
           {draft && can("payroll.prepare") && r.kind === "regular" && (
             <div className="flex flex-wrap gap-2 items-end border-t pt-2">
-              {["lwp_days", "excused_days", "late_waived"].map((k) => <Input key={k} className="w-24 h-8" placeholder={k.replace("_", " ")} value={adj[k]} onChange={(e) => setAdj({ ...adj, [k]: e.target.value })} data-testid={`adj-${k}-${it.employee_id}`} />)}
+              {[["lwp_days", "LWP days"], ["excused_days", "Excused days"], ["late_waived", "Lates waived"]].map(([k, p]) => <Input key={k} className="w-28 h-8" placeholder={p} value={adj[k]} onChange={(e) => setAdj({ ...adj, [k]: e.target.value })} data-testid={`adj-${k}-${it.employee_id}`} />)}
               <Input className="w-56 h-8" placeholder="Reason" value={adj.reason} onChange={(e) => setAdj({ ...adj, reason: e.target.value })} data-testid={`adj-reason-${it.employee_id}`} />
               <Button size="sm" variant="outline" onClick={addAdj} data-testid={`btn-adj-${it.employee_id}`}>Add attendance adjustment</Button>
               {it.flags.length > 0 && !reviewed && <Button size="sm" onClick={async () => { if (await run(() => api.post(`${PRL}/runs/${r.id}/review`, { employee_id: it.employee_id, note: "Reviewed in payroll preview" }), "Marked reviewed")) onChange(); }} data-testid={`btn-review-${it.employee_id}`}>Mark reviewed</Button>}
@@ -78,7 +78,19 @@ function Payments({ r }) {
   );
 }
 
-export function RunDetail({ id, can, onChanged }) {
+function Payslips({ id }) {
+  const [list, setList] = useState([]);
+  useEffect(() => { run(() => api.get(`${PRL}/payslips`, { params: { run_id: id } })).then((d) => d && setList(d)); }, [id]);
+  return (
+    <Panel title="Payslips" testid="payroll-run-payslips">
+      {list.map((p) => <div key={p.id} className="flex flex-wrap justify-between items-center gap-2 border-t py-1 text-xs" data-testid={`run-payslip-${p.id}`}>
+        <span className="font-mono">{p.payslip_no} · {p.item.employee_name} · {fmt(p.item.net, p.currency)}</span>
+        <Button size="sm" variant="ghost" onClick={() => downloadFile(`${PRL}/payslips/${p.id}/pdf`, {}, `${p.payslip_no}.pdf`)} data-testid={`btn-run-payslip-pdf-${p.id}`}>PDF</Button></div>)}
+    </Panel>
+  );
+}
+
+export function RunDetail({ id, can, me, onChanged }) {
   const [r, setR] = useState(null);
   const load = useCallback(async () => { const d = await run(() => api.get(`${PRL}/runs/${id}`)); if (d) setR(d); }, [id]);
   useEffect(() => { load(); }, [load]);
@@ -93,8 +105,10 @@ export function RunDetail({ id, can, onChanged }) {
         <div className="flex flex-wrap gap-2">
           {s === "draft" && can("payroll.prepare") && <Button size="sm" variant="outline" onClick={() => act("compute", {}, "Calculated")} data-testid="btn-run-compute">{r.computed_at ? "Recalculate" : "Calculate preview"}</Button>}
           {s === "draft" && r.computed_at && can("payroll.prepare") && <Button size="sm" onClick={() => act("submit", { preview_hash: r.preview_hash }, "Submitted for approval")} data-testid="btn-run-submit">Submit for approval</Button>}
-          {s === "submitted" && can("payroll.approve") && <><Button size="sm" onClick={() => act("approve", {}, "Approved")} data-testid="btn-run-approve">Approve</Button>
-            <Button size="sm" variant="outline" onClick={() => act("reject", { note: "Sent back for changes" }, "Sent back")} data-testid="btn-run-reject">Send back</Button></>}
+          {s === "submitted" && can("payroll.approve") && ([r.computed_by, r.submitted_by].includes(me)
+            ? <span className="text-xs text-amber-700" data-testid="payroll-approve-hint">You prepared this run — a different person must approve it.</span>
+            : <><Button size="sm" onClick={() => act("approve", {}, "Approved")} data-testid="btn-run-approve">Approve</Button>
+            <Button size="sm" variant="outline" onClick={() => act("reject", { note: "Sent back for changes" }, "Sent back")} data-testid="btn-run-reject">Send back</Button></>)}
           {["approved", "finalizing"].includes(s) && can("payroll.approve") && <Button size="sm" onClick={() => act("finalize", undefined, "Finalized — payslips issued")} data-testid="btn-run-finalize">Finalize & issue payslips</Button>}
           {s === "draft" && can("payroll.prepare") && <Button size="sm" variant="ghost" onClick={() => act("cancel", undefined, "Cancelled")} data-testid="btn-run-cancel">Cancel run</Button>}
         </div>
@@ -105,6 +119,7 @@ export function RunDetail({ id, can, onChanged }) {
         </table></div>
         {r.computed_at && r.items.length === 0 && <div className="text-xs">No employees have a salary structure covering this period.</div>}
       </Panel>
+      {s === "finalized" && <Payslips id={id} />}
       {s === "finalized" && can("payroll.pay") && <Payments r={r} />}
     </div>
   );

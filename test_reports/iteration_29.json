@@ -1,0 +1,42 @@
+{
+  "summary": "Payroll (Prompt 10) frontend E2E tested on throwaway school test-prl-ui587380 (registered via /register UI, then API setup: hr/principal/accountant/teacher users, 2 employees, Nov-2026 staff attendance). Passed: sidebar sch-nav-payroll -> payroll-page; Setup: settings save + Mark reviewed, auto-LWP and late rule OFF by default, pay group add + review, BASIC/HRA/PF/ESI/PT/TDS templates (PF etc. 0 rules), PF rules JSON edit/save (1 rule), invalid JSON toast, create + delete TLOAN component; Salary: structure save for both employees, listing masks account (••••4455); Runs: create 2026-11, compute, rows/detail with attendance inputs, flags, earnings/deductions/employer and formula lines ('Basic pay: INR 30,000.00 × (30.0 − 1.0) ÷ 30.0 = INR 29,000.00'), adjustment lwp_days=1 then recalc (net 40,200 -> 38,800), submit before review -> 'Review the flagged rows first: ...', review both -> submit -> SUBMITTED; owner approve -> 'A different person must approve the payroll they prepared'; principal approve -> APPROVED; finalize with unreviewed components -> 'Review these settings before finalizing: component BASIC, component HRA, component PF'; after review -> FINALIZED. Accountant: payments panel, bank sheet CSV (salary-2026-11.csv, correct amounts/accounts), Mark paid without reference -> error, failed -> FAILED, then paid with UTR -> PAID with reference shown. Reports: 2026-11 totals correct (gross 82,600 / ded 3,600 / net 79,000 / employer 3,600, paid 2). Teacher: no sch-nav-payroll, /school/payroll -> payroll-denied, My payslips shows only own payslip PS-2026-11-EMP-2026-0001 (net 38,800) and PDF downloads. Mobile 390: Runs/Salary/Reports no overflow (table scrolls inside container) but Setup tab overflows (scrollWidth 479). Test tenant deleted afterwards.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "Payroll settings defaults", "issue": "Default config yields pay date 2026-12-01 before attendance cutoff 2026-12-03 (pay_day=1 next month, cutoff 3 days). Pay date precedes attendance being final; consider validating/warning pay_date >= cutoff."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "PayrollPage Runs + Structures (accountant)", "issue": "Accountant (payroll.view/pay, no staff.view) gets two error toasts 'Missing permission(s): staff.view' on every payroll page load because Runs and Structures call GET /school/staff/employees unconditionally; Salary tab then shows empty employee picker. Only fetch employees when can('payroll.prepare') (or expose an employee list via payroll API).", "selector": "[data-sonner-toast]", "priority": "MEDIUM"},
+      {"component": "PayrollSetup Settings (mobile 390px)", "issue": "Setup tab causes horizontal page overflow (document scrollWidth 479 vs 390). Labels in Settings use 'flex items-center gap-2' without wrap (late-rule row and 'Pay on day ... of the following month', auto-LWP label). Add flex-wrap to those labels.", "selector": "[data-testid=payroll-settings] label", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [
+      {"flow": "Admin payslip access", "issue": "Backend has GET /school/payroll/payslips and /payslips/{pid}/pdf but no UI uses them; HR/principal cannot view or download staff payslips from a finalized run.", "affected_selectors": ["payroll-run-detail"]}
+    ],
+    "design_issues": [
+      {"screen": "Payroll run detail", "issues": ["Approve button shown to the preparer (owner) although backend always rejects; hide or disable with hint when computed_by == current user", "Adjustment inputs w-24 truncate placeholders ('excused da', 'late waivec')", "'Open period payroll' for an already finalized period silently re-opens the existing run with 'Run ready' toast; clearer message would help"]},
+      {"screen": "Payroll Setup / Salary", "issues": ["Settings inputs/switches are editable for read-only roles (principal, accountant) although there is no Save button; disable them when !can('payroll.configure')", "Component delete gives no success toast", "Component editor Close button has no data-testid", "Salary structure form is not reset after save or when switching employee, so previous employee's values (incl. bank account) remain prefilled for the next employee - risk of saving wrong bank details", "Native browser date/month pickers used (structure-from, payroll-period-input, report-period) instead of shadcn calendar"]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/payroll_ui_setup.py", "/app/backend/tests/payroll_ui_cleanup.py"],
+  "action_items": [
+    "Stop calling /school/staff/employees from PayrollPage for users without staff.view/payroll.prepare (accountant error toasts)",
+    "Add flex-wrap to Settings labels in PayrollSetup.js to fix 390px horizontal overflow on Setup tab",
+    "Add admin payslip list/PDF download in run detail (endpoints already exist)",
+    "Reset salary structure form on save / employee change",
+    "Disable settings inputs for users without payroll.configure; hide Approve for the preparer",
+    "Consider warning when pay date is before attendance cutoff"
+  ],
+  "critical_code_review_comments": [
+    "PayrollPage.js Runs/Structures both fetch employees and pay-groups separately (duplicate fetch, no permission guard)",
+    "Structures form state persists across employees (f not reset on eid change)",
+    "Payments: keys object mutated from useState without setter (works but unconventional; use useRef)"
+  ],
+  "updated_files": ["/app/backend/tests/payroll_ui_setup.py", "/app/backend/tests/payroll_ui_cleanup.py"],
+  "success_rate": {"backend": "not tested (frontend only)", "frontend": "~92% (all requested flows work; accountant permission toasts and mobile Setup overflow fail)"},
+  "seed_data_creation": "Throwaway tenant test-prl-ui587380 created and fully deleted by payroll_ui_cleanup.py (scoped by tenant_id, slug must start with test-prl-).",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Register school in UI at /register with slug test-prl-..., owner own@<slug>.example.com / SchoolOwner@123. Then REACT_APP_BACKEND_URL=... python3 /app/backend/tests/payroll_ui_setup.py <slug> (creates hr/prin/acc/t1 users Staff@12345 at <who>@<slug>.example.com, 2 employees with t1 linked to first, attendance 2-10 Nov 2026; writes /tmp/prlui.json). Cleanup: python3 /app/backend/tests/payroll_ui_cleanup.py <slug>. Employee options in structure-employee load async - wait ~2s. Use hardcoded base URL (page.url.split('/school') breaks because host contains 'schoolos'). Run list: click '[data-testid=payroll-runs-list] button' first. Finalize needs components BASIC/HRA/PF reviewed."
+}
